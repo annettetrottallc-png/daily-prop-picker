@@ -26,10 +26,10 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           # Optional tuning, set under Settings > Secrets and variables > Actions > Variables
-          NUM_PICKS: ${{ vars.NUM_PICKS || '5' }}
+          NUM_PICKS: ${{ vars.NUM_PICKS || '10' }}
           CREDIT_BUDGET: ${{ vars.CREDIT_BUDGET || '90' }}
           PROP_EVENTS_PER_SPORT: ${{ vars.PROP_EVENTS_PER_SPORT || '4' }}
           FEATURED_REGIONS: ${{ vars.FEATURED_REGIONS || 'us,eu' }}
           MIN_EDGE: ${{ vars.MIN_EDGE || '0.015' }}
-          BET_BOOKS: ${{ vars.BET_BOOKS || '' }}
+          BET_BOOKS: ${{ vars.BET_BOOKS || 'draftkings,fanduel' }}
         run: python picks.py

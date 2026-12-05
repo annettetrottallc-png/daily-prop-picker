@@ -354,7 +354,8 @@ def describe(p: Pick) -> str:
     return f"{p.player} {p.selection} {p.point:g} {label}"
 
 
-def format_message(picks: list[Pick], now_et: datetime, remaining: int | None, used: int) -> str:
+def format_message(picks: list[Pick], now_et: datetime, remaining: int | None, used: int,
+                   target: int = 5) -> str:
     header = f"<b>🎯 Daily picks · {now_et:%a %b} {now_et.day}</b>"
     if not picks:
         body = "No lines beat fair value by enough today. Sitting out is a pick too."
@@ -373,7 +374,7 @@ def format_message(picks: list[Pick], now_et: datetime, remaining: int | None, u
                 f"edge +{p.edge * 100:.1f}%"
             )
         body = "\n\n".join(lines)
-        if len(picks) < 5:
+        if len(picks) < target:
             body += f"\n\nOnly {len(picks)} line(s) cleared the bar today."
     footer = "Edge = price vs. no-vig market fair odds. Not locks; bet what you can lose."
     credits = f"API credits this run: {used}" + (f" · left: {remaining}" if remaining is not None else "")
@@ -483,7 +484,8 @@ def main() -> int:
         candidates = gather(client, cfg, now)
         picks = choose(candidates, cfg)
         print(f"{len(candidates)} priced sides checked, {len(picks)} picks chosen")
-        msg = format_message(picks, now.astimezone(ET), client.remaining, client.credits_used_this_run)
+        msg = format_message(picks, now.astimezone(ET), client.remaining, client.credits_used_this_run,
+                             cfg.num_picks)
     except Exception as e:  # tell the chat something went wrong rather than going silent
         msg = f"⚠️ Picker failed today: {escape(str(e)[:300])}"
         print(msg)

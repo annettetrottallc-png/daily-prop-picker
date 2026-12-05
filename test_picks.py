@@ -127,10 +127,13 @@ def test_pra_bonus_outranks_equal_points_prop():
 def test_messages_layout():
     cfg = Config()
     chosen = choose(all_candidates(cfg), cfg)
-    msgs = format_messages(chosen, NOW_ET, 19000, 99, target=10)
+    parlay = picks.build_parlay(chosen, cfg)
+    by_cat = {"basketball": chosen}
+    msgs = format_messages(by_cat, parlay, NOW_ET, 19000, 99, target=5)
+    assert parlay is None  # only 3 games, a 4-leg parlay needs 4
     assert len(msgs) == len(chosen) + 1
-    assert "Ranked strongest → weakest" in msgs[0] and "Only" in msgs[0]
-    assert msgs[1].startswith("<b>#1 ·") and "Market read" in msgs[1] and "Risk:" in msgs[1]
+    assert "🏀 Basketball" in msgs[0] and "🏈 Football" in msgs[0] and "No qualifying bets" in msgs[0]
+    assert msgs[1].startswith("<b>🏀 #1 ·") and "Market read" in msgs[1] and "Risk:" in msgs[1]
     assert all(len(m) < 4096 for m in msgs)
 
 
@@ -147,7 +150,7 @@ def test_research_apply_drops_pass_and_reranks():
     kept = apply_research(chosen, parse_research(reply), log=lambda *_: None)
     assert len(kept) == n - 1 and chosen[0] not in kept
     assert last.research_adj == 1.5 and last.research["points"]
-    msgs = format_messages(kept, NOW_ET, None, 0, target=10, researched=True)
+    msgs = format_messages({"basketball": kept}, None, NOW_ET, None, 0, researched=True)
     detail = next(m for m in msgs if "Hot streak" in m)
     assert "Hot streak &lt;b&gt;" in detail and "Sources: ESPN" in detail
 
@@ -202,7 +205,7 @@ def test_schedule_gate(monkeypatch):
 
 
 def test_empty_day_message():
-    msgs = format_messages([], NOW_ET, None, 16)
+    msgs = format_messages({}, None, NOW_ET, None, 16)
     assert len(msgs) == 1 and "Sitting out" in msgs[0]
 
 
@@ -236,5 +239,41 @@ def test_research_all_maps_batch_ids(monkeypatch):
     res = picks.research_all(shortlist, "k", "m", 5, NOW_ET, batch=4, log=lambda *_: None)
     assert sorted(d["id"] for d in res) == list(range(1, len(shortlist) + 1))
     kept = apply_research(shortlist, res, log=lambda *_: None)
-    msgs = format_messages(kept[:3], NOW_ET, None, 0, researched=True)
+    msgs = format_messages({"basketball": kept[:3]}, None, NOW_ET, None, 0, researched=True)
     assert "Last 10:" in msgs[1]
+
+
+def soccer_game(eid="s1"):
+    def h2h(home, draw, away):
+        return {"key": "h2h", "outcomes": [{"name": "Arsenal", "price": home}, {"name": "Draw", "price": draw},
+                                           {"name": "Chelsea", "price": away}]}
+    books = [bm("pinnacle", [h2h(2.10, 3.50, 3.60), tot(1.95, 1.95, 2.5)]),
+             bm("draftkings", [h2h(2.25, 3.40, 3.30), tot(2.02, 1.80, 2.5)]),
+             bm("fanduel", [h2h(2.05, 3.60, 3.50), tot(1.91, 1.91, 2.5)])]
+    return game(eid, books, "Chelsea", "Arsenal")
+
+
+def test_soccer_three_way_moneyline():
+    cands = candidates_from_event(soccer_game(), "soccer_epl", Config())
+    ml = {c.selection: c for c in cands if c.market == "h2h"}
+    assert set(ml) == {"Arsenal", "Draw", "Chelsea"}
+    assert abs(sum(c.fair_prob for c in ml.values()) - 1) < 1e-9
+    assert ml["Arsenal"].book == "draftkings" and ml["Arsenal"].edge > 0.03
+    assert picks.describe(ml["Draw"]) == "Draw (3-way ML)"
+    assert picks.SPORT_CATEGORY["soccer_epl"] == "soccer"
+
+
+def test_parlay_one_book_one_leg_per_game():
+    cfg = Config(bet_books=frozenset({"draftkings", "fanduel"}))
+    pool = all_candidates(cfg) + candidates_from_event(soccer_game(), "soccer_epl", cfg) \
+        + candidates_from_event(soccer_game("s2"), "soccer_epl", cfg)
+    chosen = choose(pool, cfg, limit=12)
+    parlay = picks.build_parlay(chosen, cfg)
+    assert parlay and len(parlay["legs"]) == 4
+    assert len({p.event_id for p, _ in parlay["legs"]}) == 4
+    assert all(p.side_prices[parlay["book"]] == pr for p, pr in parlay["legs"])
+    expected = 1.0
+    for _, pr in parlay["legs"]:
+        expected *= pr
+    assert abs(parlay["price"] - expected) < 1e-9
+    assert "Pays" in picks.format_parlay(parlay)

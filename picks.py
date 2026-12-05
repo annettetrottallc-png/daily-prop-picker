@@ -17,7 +17,7 @@ import os
 import statistics
 import sys
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from html import escape
 from typing import Callable
@@ -188,6 +188,8 @@ class Pick:
     fair_prob: float
     n_books: int
     anchor: str              # "Pinnacle" or "consensus"
+    side_prices: dict[str, float] = field(default_factory=dict)   # every book's price on this side
+    book_fair: dict[str, float] = field(default_factory=dict)     # every book's no-vig prob for this side
 
     @property
     def edge(self) -> float:
@@ -293,11 +295,14 @@ def candidates_from_event(event: dict, sport: str, cfg: Config) -> list[Pick]:
                 point = float(num)
             elif market != "h2h":
                 point = line
+            is_a = sel == sel_a
             picks.append(Pick(
                 sport=sport, event_id=event["id"], matchup=matchup, commence=commence,
                 market=market, selection=team, player=player, point=point,
                 book=best_book, price=best_price, fair_prob=fair,
                 n_books=len(paired), anchor=anchor,
+                side_prices={b: dict(pair)[sel] for b, pair in paired.items()},
+                book_fair={b: (pa if is_a else 1 - pa) for b, pa in probs_a.items()},
             ))
     return picks
 
@@ -354,6 +359,75 @@ def describe(p: Pick) -> str:
     return f"{p.player} {p.selection} {p.point:g} {label}"
 
 
+def book_name(key: str) -> str:
+    return BOOK_NAMES.get(key, "Pinnacle" if key == SHARP_BOOK else key)
+
+
+def confidence(p: Pick) -> tuple[str, str]:
+    """Grade from edge size, how sharp the fair line is, and how much the market agrees."""
+    beats = sum(1 for prob in p.book_fair.values() if prob * p.price > 1)
+    agree = beats / len(p.book_fair) if p.book_fair else 0
+    score = p.edge * 100 + (1.5 if p.anchor == "Pinnacle" else 0) + 2 * agree + min(p.n_books, 10) * 0.15
+    if score >= 7:
+        return "🟢 Strong", "large edge confirmed across the market"
+    if score >= 4.5:
+        return "🟡 Solid", "clear edge, decent market agreement"
+    return "⚪ Lean", "small edge; worth it only at this price"
+
+
+def analysis(p: Pick) -> list[str]:
+    implied = 1 / p.price
+    bet_at = book_name(p.book)
+    lines: list[str] = []
+
+    # 1. The core price gap.
+    source = "Pinnacle's no-vig line (the sharpest book)" if p.anchor == "Pinnacle" \
+        else f"the no-vig median across {p.n_books} books"
+    lines.append(
+        f"<b>Price gap:</b> {fmt_american(p.price)} at {bet_at} only needs a {implied:.1%} hit rate "
+        f"to break even. {source.capitalize()} puts the true chance at {p.fair_prob:.1%}, "
+        f"worth about +${p.edge * 100:.2f} per $100 long-run."
+    )
+
+    # 2. Line shopping across the market.
+    others = {b: pr for b, pr in p.side_prices.items() if b != p.book}
+    if others:
+        worse = sum(1 for pr in others.values() if pr < p.price)
+        median_price = statistics.median(others.values())
+        alt = [(b, pr) for b, pr in others.items() if b != p.book and b in BOOK_NAMES]
+        alt_txt = ""
+        if alt:
+            ob, opr = max(alt, key=lambda x: x[1])
+            alt_txt = f" Next best US book: {book_name(ob)} at {fmt_american(opr)}."
+        lines.append(
+            f"<b>Line shopping:</b> beats {worse} of {len(others)} other books "
+            f"(market median {fmt_american(median_price)}).{alt_txt}"
+        )
+
+    # 3. Does the rest of the market agree this is +EV?
+    if p.book_fair:
+        positive = sum(1 for prob in p.book_fair.values() if prob * p.price > 1)
+        lo, hi = min(p.book_fair.values()), max(p.book_fair.values())
+        verdict = "all" if positive == len(p.book_fair) else str(positive)
+        lines.append(
+            f"<b>Market agreement:</b> {verdict} of {len(p.book_fair)} books' own no-vig odds "
+            f"say this price is +EV (their fair range {lo:.1%}–{hi:.1%})."
+        )
+
+    # 4. What to watch for.
+    if p.kind == "prop":
+        risk = ("Props move on lineup news; confirm the player is active and minutes/snaps "
+                "aren't limited before betting.")
+    elif p.kind == "spread":
+        risk = "Key numbers matter; if the line moves past a half-point, re-check the edge."
+    else:
+        risk = "Moneylines fall in value as the market corrects; earlier is usually better."
+    if p.sport in ("americanfootball_ncaaf", "basketball_ncaab"):
+        risk += " College markets are thinner, so stale lines are more common; bet smaller."
+    lines.append(f"<b>Watch:</b> {risk}")
+    return lines
+
+
 def format_message(picks: list[Pick], now_et: datetime, remaining: int | None, used: int,
                    target: int = 5) -> str:
     header = f"<b>🎯 Daily picks · {now_et:%a %b} {now_et.day}</b>"
@@ -365,13 +439,15 @@ def format_message(picks: list[Pick], now_et: datetime, remaining: int | None, u
             name, icon = SPORTS[p.sport]
             kind = "Player prop" if p.kind == "prop" else p.kind.capitalize()
             start = p.commence.astimezone(ET)
-            book = BOOK_NAMES.get(p.book, p.book)
+            book = book_name(p.book)
+            grade, why = confidence(p)
+            detail = "\n".join(f"• {line}" for line in analysis(p))
             lines.append(
-                f"<b>{i}. {icon} {name} · {kind}</b>\n"
+                f"<b>{i}. {icon} {name} · {kind}</b>  {grade}\n"
                 f"{escape(describe(p))}  <b>{fmt_american(p.price)}</b> @ {escape(book)}\n"
                 f"<i>{escape(p.matchup)} · {start:%-I:%M %p} ET</i>\n"
-                f"Fair {fair_to_american(p.fair_prob)} ({p.anchor}, {p.n_books} books) · "
-                f"edge +{p.edge * 100:.1f}%"
+                f"Fair {fair_to_american(p.fair_prob)} · edge +{p.edge * 100:.1f}% · {why}\n"
+                f"{detail}"
             )
         body = "\n\n".join(lines)
         if len(picks) < target:

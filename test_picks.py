@@ -209,8 +209,6 @@ def test_empty_day_message():
 def test_fill_tier_needs_research_support():
     cfg = Config()
     cands = all_candidates(cfg)
-    # Near-fair bet: FanDuel side of a market priced right at fair.
-    near = [c for c in cands if 0 <= c.edge < cfg.min_edge]
     edge_picks = [c for c in cands if c.edge >= cfg.min_edge]
     assert edge_picks
     shortlist = choose(cands, cfg, limit=24, min_edge=cfg.min_fill_edge, seed_rounds=3)

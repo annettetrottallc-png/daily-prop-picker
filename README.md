@@ -11,7 +11,7 @@ Every day at **11 AM Eastern**, this sends **10 picks ranked strongest to weakes
 5. Keep bets between −250 and +250 with an edge of 1.5% to 15%. Max 2 per game, one prop per player, never both sides.
 6. Score each bet (edge size, Pinnacle-anchored or not, how many books agree, book count, +1 for PRA) and rank.
 7. **Last-10 research (needs `ANTHROPIC_API_KEY`):** Claude with web search reviews a shortlist of 24 (at least 3 each of props, spreads, totals and moneylines) in parallel batches, built on each team's or player's last 10 games: game-by-game stat lines and hit rate vs the line for props, ATS records and margins for spreads, points for/against and O/U records for totals, records and splits for moneylines, plus injuries, usage, matchup, rest and weather. Red flags get dropped.
-8. **Final 10:** bets with a 1.5%+ price edge qualify; bets priced at fair or better (0%+) can fill remaining spots only when the last-10 research backs them. Ranked strongest to weakest.
+8. **Final 10:** bets with a 1.5%+ price edge qualify; "form picks" priced up to 2% under fair can fill remaining spots only when the last-10 research backs them; they're labelled as such. Ranked strongest to weakest.
 
 Telegram gets a ranked summary, then one detailed message per pick: research bullets, sources, market read, risk, and a ¼-Kelly stake suggestion.
 
@@ -42,7 +42,7 @@ Test with **Actions → Daily picks → Run workflow**.
 | `MIN_EDGE` | 0.015 | Minimum edge (0.02 = 2%) |
 | `CREDIT_BUDGET` | 250 | Max Odds API credits per run |
 | `PROP_EVENTS_PER_SPORT` | 6 | Games per sport for props (NBA uses 10; 0 turns props off) |
-| `MIN_FILL_EDGE` | 0.0 | Floor for research-backed fill picks |
+| `MIN_FILL_EDGE` | -0.02 | Floor for research-backed fill picks |
 | `RESEARCH_MODEL` | `claude-sonnet-5-5` | Model for research |
 | `RESEARCH_SEARCHES` | 20 | Max web searches per batch of 8 |
 

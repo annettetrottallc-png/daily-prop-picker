@@ -34,7 +34,8 @@ jobs:
           FEATURED_REGIONS: ${{ vars.FEATURED_REGIONS || 'us,eu' }}
           MIN_FILL_EDGE: ${{ vars.MIN_FILL_EDGE || '-0.02' }}
           MIN_EDGE: ${{ vars.MIN_EDGE || '0.015' }}
-          RESEARCH_MODEL: ${{ vars.RESEARCH_MODEL || 'claude-sonnet-5-5' }}
-          RESEARCH_SEARCHES: ${{ vars.RESEARCH_SEARCHES || '20' }}
+          RESEARCH_MODEL: ${{ vars.RESEARCH_MODEL || 'claude-haiku-5-5' }}
+          RESEARCH_SEARCHES: ${{ vars.RESEARCH_SEARCHES || '10' }}
+          SHORTLIST_PER_SPORT: ${{ vars.SHORTLIST_PER_SPORT || '7' }}
           BET_BOOKS: ${{ vars.BET_BOOKS || 'draftkings,fanduel' }}
         run: python picks.py

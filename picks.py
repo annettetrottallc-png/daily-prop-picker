@@ -675,6 +675,10 @@ Required last-10 data (football: last 10 games may span two seasons; say so if f
 Then add context: injuries and lineup news, teammates out (usage), opponent defense vs the
 position and pace, rest/back-to-back and travel, weather for football, line movement.
 
+Search budget is tight: aim for about one search per bet. Prefer pages that cover the whole
+last 10 at once (ESPN / Basketball Reference / FBref game logs, team schedule-results pages),
+and reuse one search for every bet on the same game or team.
+
 Rules:
 - Use real, specific numbers with the timeframe ("27.1 PRA over last 10"). Never invent a
   stat; if you cannot find something, say so.
@@ -923,7 +927,7 @@ def main() -> int:
         if claude_key:
             # Shortlist per sport: price-edge bets plus near-fair bets, each bet type
             # represented, so last-10 research can fill out every category.
-            per_cat = env_int("SHORTLIST_PER_SPORT", cfg.picks_per_sport * 2)
+            per_cat = env_int("SHORTLIST_PER_SPORT", 7)
             shortlist: list[Pick] = []
             for cat in CATEGORIES:
                 shortlist += choose(by_sport_cat[cat], cfg, limit=per_cat,
@@ -931,8 +935,8 @@ def main() -> int:
             print(f"researching {len(shortlist)} candidates")
             try:
                 results = research_all(shortlist, claude_key,
-                                       os.environ.get("RESEARCH_MODEL", "claude-sonnet-5-5"),
-                                       env_int("RESEARCH_SEARCHES", 20), now_et)
+                                       os.environ.get("RESEARCH_MODEL", "claude-haiku-5-5"),
+                                       env_int("RESEARCH_SEARCHES", 10), now_et)
                 kept = apply_research(shortlist, results)
                 for cat in CATEGORIES:
                     by_cat[cat] = final_selection([p for p in kept if SPORT_CATEGORY[p.sport] == cat], cfg)

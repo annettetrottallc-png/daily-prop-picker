@@ -1,0 +1,35 @@
+name: Daily picks
+
+on:
+  schedule:
+    # 11 AM Eastern: 15:00 UTC during daylight time, 16:00 UTC during standard time.
+    # Both fire; picks.py only continues on the one that matches today's offset.
+    - cron: "0 15 * * *"
+    - cron: "0 16 * * *"
+  workflow_dispatch: {}   # "Run workflow" button for an on-demand slate
+
+jobs:
+  picks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Build and send picks
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
+          ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          # Optional tuning, set under Settings > Secrets and variables > Actions > Variables
+          NUM_PICKS: ${{ vars.NUM_PICKS || '5' }}
+          CREDIT_BUDGET: ${{ vars.CREDIT_BUDGET || '90' }}
+          PROP_EVENTS_PER_SPORT: ${{ vars.PROP_EVENTS_PER_SPORT || '4' }}
+          FEATURED_REGIONS: ${{ vars.FEATURED_REGIONS || 'us,eu' }}
+          MIN_EDGE: ${{ vars.MIN_EDGE || '0.015' }}
+          BET_BOOKS: ${{ vars.BET_BOOKS || '' }}
+        run: python picks.py

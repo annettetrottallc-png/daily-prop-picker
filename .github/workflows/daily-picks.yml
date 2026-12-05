@@ -11,7 +11,7 @@ on:
 jobs:
   picks:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -25,11 +25,14 @@ jobs:
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           # Optional tuning, set under Settings > Secrets and variables > Actions > Variables
           NUM_PICKS: ${{ vars.NUM_PICKS || '10' }}
-          CREDIT_BUDGET: ${{ vars.CREDIT_BUDGET || '90' }}
+          CREDIT_BUDGET: ${{ vars.CREDIT_BUDGET || '130' }}
           PROP_EVENTS_PER_SPORT: ${{ vars.PROP_EVENTS_PER_SPORT || '4' }}
           FEATURED_REGIONS: ${{ vars.FEATURED_REGIONS || 'us,eu' }}
           MIN_EDGE: ${{ vars.MIN_EDGE || '0.015' }}
+          RESEARCH_MODEL: ${{ vars.RESEARCH_MODEL || 'claude-sonnet-5-5' }}
+          RESEARCH_SEARCHES: ${{ vars.RESEARCH_SEARCHES || '25' }}
           BET_BOOKS: ${{ vars.BET_BOOKS || 'draftkings,fanduel' }}
         run: python picks.py

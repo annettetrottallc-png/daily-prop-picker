@@ -1,33 +1,69 @@
 """Offline tests: python -m pytest -q (no network, no keys needed)."""
+import json
 from datetime import datetime, timezone
 
 import picks
-from picks import Config, candidates_from_event, choose, format_message, no_vig, decimal_to_american
+from picks import (PRA, Config, apply_research, call_claude, candidates_from_event, choose,
+                   decimal_to_american, format_messages, no_vig, parse_research)
+
+NOW_ET = datetime(2026, 12, 5, 11, tzinfo=picks.ET)
 
 
 def bm(key, markets):
     return {"key": key, "markets": markets}
 
 
-def game(eid="g1", books=None):
-    return {"id": eid, "away_team": "Celtics", "home_team": "Knicks",
+def game(eid="g1", books=None, away="Celtics", home="Knicks"):
+    return {"id": eid, "away_team": away, "home_team": home,
             "commence_time": "2026-12-06T00:30:00Z", "bookmakers": books or []}
 
 
-def ml(a, b):
-    return {"key": "h2h", "outcomes": [{"name": "Celtics", "price": a}, {"name": "Knicks", "price": b}]}
+def ml(a, b, away="Celtics", home="Knicks"):
+    return {"key": "h2h", "outcomes": [{"name": away, "price": a}, {"name": home, "price": b}]}
 
 
-def sp(pa, pb, line=3.5):
+def sp(pa, pb, line=3.5, away="Celtics", home="Knicks"):
     return {"key": "spreads", "outcomes": [
-        {"name": "Celtics", "price": pa, "point": -line},
-        {"name": "Knicks", "price": pb, "point": line}]}
+        {"name": away, "price": pa, "point": -line},
+        {"name": home, "price": pb, "point": line}]}
 
 
-def prop(over, under, player="Jalen Brunson", line=26.5):
-    return {"key": "player_points", "outcomes": [
+def tot(over, under, line=224.5):
+    return {"key": "totals", "outcomes": [
+        {"name": "Over", "price": over, "point": line},
+        {"name": "Under", "price": under, "point": line}]}
+
+
+def prop(over, under, player="Jalen Brunson", line=26.5, market="player_points"):
+    return {"key": market, "outcomes": [
         {"name": "Over", "description": player, "price": over, "point": line},
         {"name": "Under", "description": player, "price": under, "point": line}]}
+
+
+def slate():
+    """Three games with an edge on every market type, plus a PRA prop."""
+    out = []
+    for i, (a, h, pl) in enumerate([("Celtics", "Knicks", "Jalen Brunson"),
+                                    ("Lakers", "Suns", "LeBron James"),
+                                    ("Heat", "Bulls", "Bam Adebayo")]):
+        books = [
+            bm("pinnacle", [ml(1.80, 2.10, a, h), sp(1.95, 1.95, away=a, home=h), tot(1.95, 1.95),
+                            prop(1.87, 1.95, pl), prop(1.90, 1.92, pl, 38.5, PRA)]),
+            bm("draftkings", [ml(1.75, 2.30, a, h), sp(1.91, 2.05, away=a, home=h), tot(2.04, 1.80),
+                              prop(2.05, 1.80, pl), prop(2.02, 1.80, pl, 38.5, PRA)]),
+            bm("fanduel", [ml(1.78, 2.15, a, h), sp(1.91, 1.91, away=a, home=h), tot(1.91, 1.91),
+                           prop(1.87, 1.87, pl), prop(1.91, 1.91, pl, 38.5, PRA)]),
+        ]
+        out.append(game(f"g{i}", books, a, h))
+    return out
+
+
+def all_candidates(cfg=None):
+    cfg = cfg or Config()
+    c = []
+    for g in slate():
+        c += candidates_from_event(g, "basketball_nba", cfg)
+    return c
 
 
 def test_odds_math():
@@ -38,54 +74,107 @@ def test_odds_math():
 
 
 def test_pinnacle_anchor_and_edge():
-    ev = game(books=[
-        bm("pinnacle", [ml(1.80, 2.10)]),
-        bm("draftkings", [ml(1.75, 2.30)]),   # Knicks +130 is the soft price
-        bm("fanduel", [ml(1.78, 2.15)]),
-    ])
+    ev = game(books=[bm("pinnacle", [ml(1.80, 2.10)]), bm("draftkings", [ml(1.75, 2.30)]),
+                     bm("fanduel", [ml(1.78, 2.15)])])
     cands = candidates_from_event(ev, "basketball_nba", Config())
     knicks = [c for c in cands if c.selection == "Knicks"][0]
     assert knicks.anchor == "Pinnacle" and knicks.book == "draftkings"
     fair = (1 / 2.10) / (1 / 1.80 + 1 / 2.10)
-    assert abs(knicks.edge - (fair * 2.30 - 1)) < 1e-9 and knicks.edge > 0.05
-    assert all(c.book != "pinnacle" for c in cands)  # never recommend reference books
+    assert abs(knicks.edge - (fair * 2.30 - 1)) < 1e-9
+    assert all(c.book != "pinnacle" for c in cands)
 
 
 def test_spread_pairing_and_min_books():
     ev = game(books=[bm("draftkings", [sp(1.91, 1.91)]), bm("fanduel", [sp(1.87, 1.95)])])
-    assert candidates_from_event(ev, "basketball_nba", Config()) == []  # only 2 books
+    assert candidates_from_event(ev, "basketball_nba", Config()) == []
     ev["bookmakers"].append(bm("betmgm", [sp(1.83, 2.05)]))
-    cands = candidates_from_event(ev, "basketball_nba", Config())
-    knicks = [c for c in cands if c.selection == "Knicks"][0]
+    knicks = [c for c in candidates_from_event(ev, "basketball_nba", Config()) if c.selection == "Knicks"][0]
     assert knicks.point == 3.5 and knicks.book == "betmgm" and knicks.anchor == "consensus"
 
 
-def test_props_and_mix():
-    books = [
-        bm("pinnacle", [ml(1.80, 2.10), sp(1.95, 1.95), prop(1.87, 1.95)]),
-        bm("draftkings", [ml(1.75, 2.30), sp(1.91, 2.05), prop(2.05, 1.80)]),
-        bm("fanduel", [ml(1.78, 2.15), sp(1.91, 1.91), prop(1.87, 1.87)]),
-    ]
-    g1 = game("g1", books)
-    g2 = dict(game("g2", books), away_team="Lakers", home_team="Suns")
-    g3 = dict(game("g3", books), away_team="Heat", home_team="Bulls")
-    cands = []
-    for g in (g1, g2, g3):
-        cands += candidates_from_event(g, "basketball_nba", Config())
-    chosen = choose(cands, Config())
+def test_totals_parsed():
+    c = [x for x in all_candidates() if x.kind == "total" and x.selection == "Over"][0]
+    assert c.point == 224.5 and c.book == "draftkings" and c.edge > 0
+    assert picks.describe(c) == "Game total Over 224.5"
+
+
+def test_ranked_mix_with_pra():
+    cfg = Config()
+    chosen = choose(all_candidates(cfg), cfg)
     kinds = {c.kind for c in chosen}
-    assert kinds == {"prop", "spread", "moneyline"}
-    assert len(chosen) == 5
-    per_game = {}
+    assert {"prop", "spread", "total", "moneyline"} <= kinds
+    assert any(c.market == PRA for c in chosen)
+    assert [c.score for c in chosen] == sorted((c.score for c in chosen), reverse=True)
+    assert len({c.side_key for c in chosen}) == len(chosen)
+    per_game, players = {}, set()
     for c in chosen:
         per_game[c.event_id] = per_game.get(c.event_id, 0) + 1
-    assert max(per_game.values()) <= 2
-    assert len({c.side_key for c in chosen}) == len(chosen)
-    assert [c.edge for c in chosen] == sorted((c.edge for c in chosen), reverse=True)
+        if c.player:
+            assert (c.event_id, c.player) not in players
+            players.add((c.event_id, c.player))
+    assert max(per_game.values()) <= cfg.max_picks_per_game
 
-    msg = format_message(chosen, datetime(2026, 12, 5, 11, tzinfo=picks.ET), 19000, 68)
-    assert "Jalen Brunson Over 26.5 pts" in msg and "DraftKings" in msg
-    assert msg.count("edge +") == 5
+
+def test_pra_bonus_outranks_equal_points_prop():
+    c = all_candidates()
+    pra = [x for x in c if x.market == PRA][0]
+    pts = [x for x in c if x.market == "player_points" and x.player == pra.player and x.selection == pra.selection][0]
+    pts_score_without_edge = pts.score - pts.edge * 100
+    pra_score_without_edge = pra.score - pra.edge * 100
+    assert pra_score_without_edge - pts_score_without_edge > 0.9
+
+
+def test_messages_layout():
+    cfg = Config()
+    chosen = choose(all_candidates(cfg), cfg)
+    msgs = format_messages(chosen, NOW_ET, 19000, 99, target=10)
+    assert len(msgs) == len(chosen) + 1
+    assert "Ranked strongest → weakest" in msgs[0] and "Only" in msgs[0]
+    assert msgs[1].startswith("<b>#1 ·") and "Market read" in msgs[1] and "Risk:" in msgs[1]
+    assert all(len(m) < 4096 for m in msgs)
+
+
+def test_research_apply_drops_pass_and_reranks():
+    cfg = Config()
+    chosen = choose(all_candidates(cfg), cfg)
+    n = len(chosen)
+    last = chosen[-1]
+    reply = "Here you go:\n" + json.dumps([
+        {"id": 1, "verdict": "pass", "headline": "Ruled out"},
+        {"id": n, "verdict": "bet", "adj": 1, "headline": "Hot streak <b>",
+         "points": ["Averaging 40.2 PRA over last 10"], "risk": "Blowout", "sources": ["ESPN"]},
+    ])
+    kept = apply_research(chosen, parse_research(reply), log=lambda *_: None)
+    assert len(kept) == n - 1 and chosen[0] not in kept
+    assert last.research_adj == 1.5 and last.research["points"]
+    msgs = format_messages(kept, NOW_ET, None, 0, target=10, researched=True)
+    detail = next(m for m in msgs if "Hot streak" in m)
+    assert "Hot streak &lt;b&gt;" in detail and "Sources: ESPN" in detail
+
+
+def test_call_claude_follows_pause_turn():
+    calls = []
+
+    class R:
+        status_code = 200
+
+        def __init__(self, d):
+            self._d = d
+
+        def json(self):
+            return self._d
+
+    class S:
+        def post(self, url, headers, json, timeout):
+            calls.append(json)
+            assert json["tools"][0]["type"] == "web_search_20250305"
+            if len(calls) == 1:
+                return R({"stop_reason": "pause_turn", "content": [{"type": "text", "text": "[{\"id\""}]})
+            return R({"stop_reason": "end_turn", "content": [{"type": "text", "text": ": 1}]"}]})
+
+    out = call_claude("k", "p", "claude-sonnet-5-5", 5, session=S())
+    assert parse_research(out) == [{"id": 1}] and len(calls) == 2
+    assert calls[1]["messages"][-1]["role"] == "assistant"
 
 
 def test_filters_extreme_edges_and_prices():
@@ -113,5 +202,5 @@ def test_schedule_gate(monkeypatch):
 
 
 def test_empty_day_message():
-    msg = format_message([], datetime(2026, 12, 5, 11, tzinfo=picks.ET), None, 16)
-    assert "Sitting out" in msg
+    msgs = format_messages([], NOW_ET, None, 16)
+    assert len(msgs) == 1 and "Sitting out" in msgs[0]

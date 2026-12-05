@@ -13,6 +13,7 @@ Secrets come from environment variables only and are never printed:
 
 from __future__ import annotations
 
+import json
 import os
 import statistics
 import sys
@@ -35,16 +36,23 @@ SPORTS = {
     "basketball_ncaab": ("CBB", "🏀"),
 }
 
+PRA = "player_points_rebounds_assists"
+
 PROP_MARKETS = {
-    "basketball_nba": ["player_points", "player_rebounds", "player_assists", "player_threes"],
+    "basketball_nba": [PRA, "player_points", "player_rebounds", "player_assists", "player_threes"],
     "americanfootball_nfl": ["player_pass_yds", "player_rush_yds", "player_reception_yds", "player_receptions"],
     "americanfootball_ncaaf": ["player_pass_yds", "player_rush_yds", "player_reception_yds"],
-    "basketball_ncaab": ["player_points", "player_rebounds"],
+    "basketball_ncaab": [PRA, "player_points", "player_rebounds"],
 }
+
+# NBA gets props pulled for more games than the other sports.
+PROP_EVENTS_OVERRIDE = {"basketball_nba": 7}
 
 MARKET_LABELS = {
     "h2h": "Moneyline",
     "spreads": "Spread",
+    "totals": "game total",
+    PRA: "PRA (pts+reb+ast)",
     "player_points": "pts",
     "player_rebounds": "reb",
     "player_assists": "ast",
@@ -81,12 +89,12 @@ def env_float(name: str, default: float) -> float:
 
 @dataclass
 class Config:
-    num_picks: int = 5
+    num_picks: int = 10
     hours_ahead: int = 20
     featured_regions: str = "us,eu"
     prop_regions: str = "us"
     prop_events_per_sport: int = 4
-    credit_budget: int = 90
+    credit_budget: int = 130
     min_edge: float = 0.015       # 1.5% expected value
     max_edge: float = 0.15        # above this the line is probably stale or an error
     min_books: int = 3
@@ -99,12 +107,12 @@ class Config:
     def from_env(cls) -> "Config":
         books = os.environ.get("BET_BOOKS", "").strip()
         return cls(
-            num_picks=env_int("NUM_PICKS", 5),
+            num_picks=env_int("NUM_PICKS", 10),
             hours_ahead=env_int("HOURS_AHEAD", 20),
             featured_regions=os.environ.get("FEATURED_REGIONS", "us,eu"),
             prop_regions=os.environ.get("PROP_REGIONS", "us"),
             prop_events_per_sport=env_int("PROP_EVENTS_PER_SPORT", 4),
-            credit_budget=env_int("CREDIT_BUDGET", 90),
+            credit_budget=env_int("CREDIT_BUDGET", 130),
             min_edge=env_float("MIN_EDGE", 0.015),
             max_edge=env_float("MAX_EDGE", 0.15),
             min_books=env_int("MIN_BOOKS", 3),
@@ -190,6 +198,8 @@ class Pick:
     anchor: str              # "Pinnacle" or "consensus"
     side_prices: dict[str, float] = field(default_factory=dict)   # every book's price on this side
     book_fair: dict[str, float] = field(default_factory=dict)     # every book's no-vig prob for this side
+    research_adj: float = 0.0                                     # nudge from the news/stats review
+    research: dict | None = None                                  # write-up from the news/stats review
 
     @property
     def edge(self) -> float:
@@ -201,7 +211,26 @@ class Pick:
             return "moneyline"
         if self.market == "spreads":
             return "spread"
+        if self.market == "totals":
+            return "total"
         return "prop"
+
+    @property
+    def agreement(self) -> float:
+        """Share of books whose own no-vig odds also make this price +EV."""
+        if not self.book_fair:
+            return 0.0
+        return sum(1 for prob in self.book_fair.values() if prob * self.price > 1) / len(self.book_fair)
+
+    @property
+    def score(self) -> float:
+        """Single strength score: drives the ranking and the grade."""
+        s = self.edge * 100
+        s += 1.5 if self.anchor == "Pinnacle" else 0
+        s += 2 * self.agreement
+        s += min(self.n_books, 10) * 0.15
+        s += 1.0 if self.market == PRA else 0          # Kelvin's favourite market
+        return s + self.research_adj
 
     @property
     def side_key(self) -> tuple:
@@ -234,6 +263,11 @@ def two_way_groups(event: dict) -> dict[tuple, dict[str, dict[str, float]]]:
                         continue
                     gk = (key, None, abs(float(point)))
                     sel = f"{o['name']}|{float(point)}"
+                elif key == "totals":
+                    if point is None:
+                        continue
+                    gk = (key, None, float(point))
+                    sel = o["name"]  # Over / Under
                 else:
                     player = o.get("description")
                     if not player or point is None:
@@ -294,7 +328,7 @@ def candidates_from_event(event: dict, sport: str, cfg: Config) -> list[Pick]:
                 team, num = sel.rsplit("|", 1)
                 point = float(num)
             elif market != "h2h":
-                point = line
+                point = line  # props and game totals
             is_a = sel == sel_a
             picks.append(Pick(
                 sport=sport, event_id=event["id"], matchup=matchup, commence=commence,
@@ -313,31 +347,43 @@ def qualifies(p: Pick, cfg: Config) -> bool:
     return in_range and cfg.min_edge <= p.edge <= cfg.max_edge
 
 
-def choose(picks: list[Pick], cfg: Config) -> list[Pick]:
-    """Best edges first, but make sure props, spreads and moneylines are all represented."""
-    pool = sorted((p for p in picks if qualifies(p, cfg)), key=lambda p: p.edge, reverse=True)
+def choose(picks: list[Pick], cfg: Config, limit: int | None = None) -> list[Pick]:
+    """Strongest first, while making sure each bet type is represented when one qualifies.
+
+    Rules: never both sides of a market, at most `max_picks_per_game` per game, and one
+    prop per player (PRA and points on the same player are basically the same bet).
+    """
+    limit = limit or cfg.num_picks
+    pool = sorted((p for p in picks if qualifies(p, cfg)), key=lambda p: p.score, reverse=True)
     chosen: list[Pick] = []
     used_sides: set[tuple] = set()
+    used_players: set[tuple] = set()
     per_game: dict[str, int] = defaultdict(int)
 
     def try_add(p: Pick) -> bool:
-        if p in chosen or p.side_key in used_sides or per_game[p.event_id] >= cfg.max_picks_per_game:
+        player_key = (p.event_id, p.player) if p.player else None
+        if (any(c is p for c in chosen) or p.side_key in used_sides
+                or (player_key and player_key in used_players)
+                or per_game[p.event_id] >= cfg.max_picks_per_game):
             return False
         chosen.append(p)
         used_sides.add(p.side_key)
+        if player_key:
+            used_players.add(player_key)
         per_game[p.event_id] += 1
         return True
 
-    for kind in ("prop", "spread", "moneyline"):
+    seeds = (lambda p: p.market == PRA, lambda p: p.kind == "prop", lambda p: p.kind == "spread",
+             lambda p: p.kind == "total", lambda p: p.kind == "moneyline")
+    for want in seeds:
         for p in pool:
-            if p.kind == kind and try_add(p):
+            if want(p) and try_add(p):
                 break
     for p in pool:
-        if len(chosen) >= cfg.num_picks:
+        if len(chosen) >= limit:
             break
         try_add(p)
-    chosen = chosen[: cfg.num_picks]
-    return sorted(chosen, key=lambda p: p.edge, reverse=True)
+    return sorted(chosen, key=lambda p: p.score, reverse=True)[:limit]
 
 
 # ---------------------------------------------------------------- formatting
@@ -355,6 +401,8 @@ def describe(p: Pick) -> str:
         return f"{p.selection} ML"
     if p.market == "spreads":
         return f"{p.selection} {p.point:+g}"
+    if p.market == "totals":
+        return f"Game total {p.selection} {p.point:g}"
     label = MARKET_LABELS.get(p.market, p.market.replace("player_", "").replace("_", " "))
     return f"{p.player} {p.selection} {p.point:g} {label}"
 
@@ -364,37 +412,34 @@ def book_name(key: str) -> str:
 
 
 def confidence(p: Pick) -> tuple[str, str]:
-    """Grade from edge size, how sharp the fair line is, and how much the market agrees."""
-    beats = sum(1 for prob in p.book_fair.values() if prob * p.price > 1)
-    agree = beats / len(p.book_fair) if p.book_fair else 0
-    score = p.edge * 100 + (1.5 if p.anchor == "Pinnacle" else 0) + 2 * agree + min(p.n_books, 10) * 0.15
-    if score >= 7:
+    if p.score >= 7:
         return "🟢 Strong", "large edge confirmed across the market"
-    if score >= 4.5:
+    if p.score >= 4.5:
         return "🟡 Solid", "clear edge, decent market agreement"
     return "⚪ Lean", "small edge; worth it only at this price"
 
 
-def analysis(p: Pick) -> list[str]:
-    implied = 1 / p.price
-    bet_at = book_name(p.book)
-    lines: list[str] = []
+def stake_pct(p: Pick) -> float:
+    """Quarter-Kelly stake as % of bankroll, capped at 2%."""
+    kelly = p.edge / (p.price - 1)
+    return max(0.25, min(2.0, kelly * 25))
 
-    # 1. The core price gap.
+
+def market_read(p: Pick) -> list[str]:
+    implied = 1 / p.price
+    lines: list[str] = []
     source = "Pinnacle's no-vig line (the sharpest book)" if p.anchor == "Pinnacle" \
         else f"the no-vig median across {p.n_books} books"
     lines.append(
-        f"<b>Price gap:</b> {fmt_american(p.price)} at {bet_at} only needs a {implied:.1%} hit rate "
-        f"to break even. {source.capitalize()} puts the true chance at {p.fair_prob:.1%}, "
+        f"<b>Price gap:</b> {fmt_american(p.price)} at {book_name(p.book)} needs a {implied:.1%} hit rate "
+        f"to break even. {source[0].upper() + source[1:]} puts the true chance at {p.fair_prob:.1%}, "
         f"worth about +${p.edge * 100:.2f} per $100 long-run."
     )
-
-    # 2. Line shopping across the market.
     others = {b: pr for b, pr in p.side_prices.items() if b != p.book}
     if others:
         worse = sum(1 for pr in others.values() if pr < p.price)
         median_price = statistics.median(others.values())
-        alt = [(b, pr) for b, pr in others.items() if b != p.book and b in BOOK_NAMES]
+        alt = [(b, pr) for b, pr in others.items() if b in BOOK_NAMES]
         alt_txt = ""
         if alt:
             ob, opr = max(alt, key=lambda x: x[1])
@@ -403,8 +448,6 @@ def analysis(p: Pick) -> list[str]:
             f"<b>Line shopping:</b> beats {worse} of {len(others)} other books "
             f"(market median {fmt_american(median_price)}).{alt_txt}"
         )
-
-    # 3. Does the rest of the market agree this is +EV?
     if p.book_fair:
         positive = sum(1 for prob in p.book_fair.values() if prob * p.price > 1)
         lo, hi = min(p.book_fair.values()), max(p.book_fair.values())
@@ -413,71 +456,220 @@ def analysis(p: Pick) -> list[str]:
             f"<b>Market agreement:</b> {verdict} of {len(p.book_fair)} books' own no-vig odds "
             f"say this price is +EV (their fair range {lo:.1%}–{hi:.1%})."
         )
-
-    # 4. What to watch for.
-    if p.kind == "prop":
-        risk = ("Props move on lineup news; confirm the player is active and minutes/snaps "
-                "aren't limited before betting.")
-    elif p.kind == "spread":
-        risk = "Key numbers matter; if the line moves past a half-point, re-check the edge."
-    else:
-        risk = "Moneylines fall in value as the market corrects; earlier is usually better."
-    if p.sport in ("americanfootball_ncaaf", "basketball_ncaab"):
-        risk += " College markets are thinner, so stale lines are more common; bet smaller."
-    lines.append(f"<b>Watch:</b> {risk}")
     return lines
 
 
-def format_message(picks: list[Pick], now_et: datetime, remaining: int | None, used: int,
-                   target: int = 5) -> str:
-    header = f"<b>🎯 Daily picks · {now_et:%a %b} {now_et.day}</b>"
-    if not picks:
-        body = "No lines beat fair value by enough today. Sitting out is a pick too."
+def default_risk(p: Pick) -> str:
+    if p.kind == "prop":
+        risk = "Props move on lineup news; confirm the player is active and minutes/snaps aren't limited."
+    elif p.kind == "spread":
+        risk = "Key numbers matter; if the line moves past a half-point, re-check the edge."
+    elif p.kind == "total":
+        risk = "Totals react to late injury and weather news; re-check if the number moves."
     else:
-        lines = []
-        for i, p in enumerate(picks, 1):
-            name, icon = SPORTS[p.sport]
-            kind = "Player prop" if p.kind == "prop" else p.kind.capitalize()
-            start = p.commence.astimezone(ET)
-            book = book_name(p.book)
-            grade, why = confidence(p)
-            detail = "\n".join(f"• {line}" for line in analysis(p))
-            lines.append(
-                f"<b>{i}. {icon} {name} · {kind}</b>  {grade}\n"
-                f"{escape(describe(p))}  <b>{fmt_american(p.price)}</b> @ {escape(book)}\n"
-                f"<i>{escape(p.matchup)} · {start:%-I:%M %p} ET</i>\n"
-                f"Fair {fair_to_american(p.fair_prob)} · edge +{p.edge * 100:.1f}% · {why}\n"
-                f"{detail}"
-            )
-        body = "\n\n".join(lines)
-        if len(picks) < target:
-            body += f"\n\nOnly {len(picks)} line(s) cleared the bar today."
-    footer = "Edge = price vs. no-vig market fair odds. Not locks; bet what you can lose."
-    credits = f"API credits this run: {used}" + (f" · left: {remaining}" if remaining is not None else "")
-    return f"{header}\n\n{body}\n\n<i>{footer}\n{credits}</i>"
+        risk = "Moneylines lose value as the market corrects; earlier is usually better."
+    if p.sport in ("americanfootball_ncaaf", "basketball_ncaab"):
+        risk += " College markets are thinner; bet smaller."
+    return risk
+
+
+def kind_label(p: Pick) -> str:
+    if p.market == PRA:
+        return "Player prop · PRA"
+    return {"prop": "Player prop", "spread": "Spread", "total": "Total",
+            "moneyline": "Moneyline"}[p.kind]
+
+
+def format_messages(picks: list[Pick], now_et: datetime, remaining: int | None, used: int,
+                    target: int = 10, researched: bool = False) -> list[str]:
+    """One summary message, then one detailed message per pick (strongest first)."""
+    date = f"{now_et:%a %b} {now_et.day}"
+    if not picks:
+        return [f"<b>🎯 Daily picks · {date}</b>\n\n"
+                "No lines beat fair value by enough today. Sitting out is a pick too."]
+
+    rows = []
+    for i, p in enumerate(picks, 1):
+        grade = confidence(p)[0].split()[0]
+        rows.append(f"{i}. {grade} {escape(describe(p))} <b>{fmt_american(p.price)}</b> "
+                    f"{escape(book_name(p.book))}")
+    summary = (f"<b>🎯 Daily picks · {date}</b>\n<i>Ranked strongest → weakest</i>\n\n"
+               + "\n".join(rows))
+    if len(picks) < target:
+        summary += f"\n\nOnly {len(picks)} bets cleared the bar today; no filler picks."
+    credits = f"Odds API credits this run: {used}" + (f" · left: {remaining}" if remaining is not None else "")
+    note = "" if researched else "\nNews/stats research is off (no ANTHROPIC_API_KEY secret)."
+    summary += (f"\n\n<i>🟢 Strong · 🟡 Solid · ⚪ Lean. Stakes are ¼-Kelly, % of bankroll. "
+                f"Not locks: even strong edges lose often.\n{credits}{note}</i>")
+
+    messages = [summary]
+    for i, p in enumerate(picks, 1):
+        name, icon = SPORTS[p.sport]
+        grade, why = confidence(p)
+        start = p.commence.astimezone(ET)
+        parts = [
+            f"<b>#{i} · {icon} {name} · {kind_label(p)} · {grade}</b>\n"
+            f"<b>{escape(describe(p))}</b>  {fmt_american(p.price)} @ {escape(book_name(p.book))}\n"
+            f"<i>{escape(p.matchup)} · {start:%-I:%M %p} ET</i>\n"
+            f"Fair {fair_to_american(p.fair_prob)} · edge +{p.edge * 100:.1f}% · "
+            f"stake {stake_pct(p):.1f}% · {why}"
+        ]
+        r = p.research or {}
+        risk = default_risk(p)
+        if r:
+            block = ""
+            if r.get("headline"):
+                block += f"📝 <i>{escape(str(r['headline']))}</i>\n"
+            points = [str(x) for x in r.get("points", []) if str(x).strip()]
+            if points:
+                block += "<b>Research</b>\n" + "\n".join(f"• {escape(x)}" for x in points)
+            if r.get("sources"):
+                block += "\n<i>Sources: " + escape(", ".join(map(str, r["sources"][:5]))) + "</i>"
+            if block:
+                parts.append(block.strip())
+            if r.get("risk"):
+                risk = str(r["risk"])
+        parts.append("<b>Market read</b>\n" + "\n".join(f"• {x}" for x in market_read(p)))
+        parts.append(f"⚠️ <b>Risk:</b> {escape(risk)}")
+        messages.append("\n\n".join(parts))
+    return messages
+
+
+# ---------------------------------------------------------------- research (Claude + web search)
+
+ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
+
+RESEARCH_INSTRUCTIONS = """You are a sharp sports betting analyst. Today is {today} (US Eastern).
+Below are candidate bets that already beat the market's no-vig fair odds. Use web search to
+research every one of them, then return ONLY a JSON array (no prose before or after).
+
+For player props (especially PRA = points+rebounds+assists): the player's season average and
+last 5 and last 10 game numbers for that exact stat, minutes trend, usage changes from
+teammates being out, the opponent's defense against that position and its pace, rest or
+back-to-back, and current injury/lineup status.
+For spreads, totals and moneylines: injuries and lineup news, recent form and ATS/over-under
+records, pace and offensive/defensive efficiency, rest and travel, weather for football,
+and any notable line movement.
+
+Rules:
+- Use real, specific numbers with the timeframe ("27.1 PRA over last 10"). Never invent a
+  stat; if you cannot find something, say so.
+- verdict "pass" if the player is out/doubtful/on a minutes limit, or news makes the line
+  stale or the bet clearly bad. Otherwise "bet".
+- adj: +1 if the research clearly supports the bet, 0 if neutral or mixed, -1 if it cuts against it.
+- headline: one sentence, max 120 characters, the single best reason (or why to pass).
+- points: 3 to 5 bullets, each max 220 characters, the evidence.
+- risk: one sentence on what could make it lose.
+- sources: short names of the sites you used (e.g. "ESPN", "Basketball Reference").
+
+Output format, one object per candidate, same ids:
+[{{"id": 1, "verdict": "bet", "adj": 1, "headline": "...", "points": ["..."], "risk": "...", "sources": ["..."]}}]
+
+Candidates:
+{candidates}
+"""
+
+
+def research_payload(picks: list[Pick], now_et: datetime) -> str:
+    rows = []
+    for i, p in enumerate(picks, 1):
+        start = p.commence.astimezone(ET)
+        rows.append(
+            f"{i}. [{SPORTS[p.sport][0]}] {describe(p)} at {fmt_american(p.price)} ({book_name(p.book)}) | "
+            f"{p.matchup}, {start:%a %-I:%M %p} ET | fair win chance {p.fair_prob:.1%}, edge +{p.edge * 100:.1f}%"
+        )
+    return RESEARCH_INSTRUCTIONS.format(today=f"{now_et:%A %B} {now_et.day}, {now_et.year}",
+                                        candidates="\n".join(rows))
+
+
+def call_claude(api_key: str, prompt: str, model: str, max_searches: int,
+                session: requests.Session | None = None) -> str:
+    s = session or requests.Session()
+    messages: list[dict] = [{"role": "user", "content": prompt}]
+    texts: list[str] = []
+    for _ in range(6):  # pause_turn continuations
+        r = s.post(
+            ANTHROPIC_URL,
+            headers={"x-api-key": api_key, "anthropic-version": "2023-06-01",
+                     "content-type": "application/json"},
+            json={"model": model, "max_tokens": 16000, "messages": messages,
+                  "tools": [{"type": "web_search_20250305", "name": "web_search",
+                             "max_uses": max_searches}]},
+            timeout=600,
+        )
+        if r.status_code != 200:
+            raise RuntimeError(f"Claude API {r.status_code}: {r.text[:200]}")
+        data = r.json()
+        texts.extend(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
+        if data.get("stop_reason") != "pause_turn":
+            break
+        messages.append({"role": "assistant", "content": data["content"]})
+    return "".join(texts)
+
+
+def parse_research(text: str) -> list[dict]:
+    start, end = text.find("["), text.rfind("]")
+    if start == -1 or end <= start:
+        raise ValueError("no JSON array in research reply")
+    data = json.loads(text[start:end + 1])
+    return [d for d in data if isinstance(d, dict) and "id" in d]
+
+
+def apply_research(picks: list[Pick], results: list[dict], log: Callable[[str], None] = print) -> list[Pick]:
+    by_id = {}
+    for d in results:
+        try:
+            by_id[int(d["id"])] = d
+        except (TypeError, ValueError):
+            continue
+    kept = []
+    for i, p in enumerate(picks, 1):
+        r = by_id.get(i)
+        if not r:
+            kept.append(p)
+            continue
+        if str(r.get("verdict", "bet")).lower() == "pass":
+            log(f"research pass: {describe(p)} - {r.get('headline', '')}")
+            continue
+        try:
+            adj = max(-1, min(1, int(r.get("adj", 0))))
+        except (TypeError, ValueError):
+            adj = 0
+        p.research_adj = 1.5 * adj
+        p.research = r
+        kept.append(p)
+    return sorted(kept, key=lambda p: p.score, reverse=True)
 
 
 # ---------------------------------------------------------------- telegram
 
-def send_telegram(text: str, token: str, chat_id: str, session: requests.Session | None = None) -> None:
-    s = session or requests.Session()
+def split_chunks(text: str, limit: int = 3900) -> list[str]:
     chunks, current = [], ""
     for block in text.split("\n\n"):
-        if len(current) + len(block) + 2 > 3900:
+        if current and len(current) + len(block) + 2 > limit:
             chunks.append(current)
             current = block
         else:
             current = f"{current}\n\n{block}" if current else block
     chunks.append(current)
-    for chunk in chunks:
-        r = s.post(
-            f"https://api.telegram.org/bot{token}/sendMessage",
-            json={"chat_id": chat_id, "text": chunk, "parse_mode": "HTML",
-                  "disable_web_page_preview": True},
-            timeout=30,
-        )
-        if r.status_code != 200:
-            raise RuntimeError(f"Telegram error {r.status_code}: {r.json().get('description', '')}")
+    return chunks
+
+
+def send_telegram(messages: list[str] | str, token: str, chat_id: str,
+                  session: requests.Session | None = None) -> None:
+    s = session or requests.Session()
+    if isinstance(messages, str):
+        messages = [messages]
+    for message in messages:
+        for chunk in split_chunks(message):
+            r = s.post(
+                f"https://api.telegram.org/bot{token}/sendMessage",
+                json={"chat_id": chat_id, "text": chunk, "parse_mode": "HTML",
+                      "disable_web_page_preview": True},
+                timeout=30,
+            )
+            if r.status_code != 200:
+                raise RuntimeError(f"Telegram error {r.status_code}: {r.json().get('description', '')}")
 
 
 # ---------------------------------------------------------------- main flow
@@ -491,7 +683,7 @@ def gather(client: OddsClient, cfg: Config, now: datetime, log: Callable[[str], 
     for sport in SPORTS:
         try:
             events = client.get(f"/v4/sports/{sport}/odds", {
-                "regions": cfg.featured_regions, "markets": "h2h,spreads",
+                "regions": cfg.featured_regions, "markets": "h2h,spreads,totals",
                 "oddsFormat": "decimal", "commenceTimeFrom": start, "commenceTimeTo": end,
             })
         except RuntimeError as e:
@@ -507,8 +699,9 @@ def gather(client: OddsClient, cfg: Config, now: datetime, log: Callable[[str], 
         markets = PROP_MARKETS.get(sport)
         if not markets:
             continue
+        n_events = PROP_EVENTS_OVERRIDE.get(sport, cfg.prop_events_per_sport) if cfg.prop_events_per_sport else 0
         ranked = sorted(events, key=lambda e: len(e.get("bookmakers", [])), reverse=True)
-        for ev in ranked[: cfg.prop_events_per_sport]:
+        for ev in ranked[:n_events]:
             cost = len(markets) * len(cfg.prop_regions.split(","))
             if client.credits_used_this_run + cost > cfg.credit_budget:
                 log("Credit budget reached; skipping remaining props.")
@@ -548,6 +741,7 @@ def main() -> int:
     api_key = os.environ.get("ODDS_API_KEY")
     token = os.environ.get("TELEGRAM_BOT_TOKEN")
     chat_id = os.environ.get("TELEGRAM_CHAT_ID")
+    claude_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
     missing = [n for n, v in (("ODDS_API_KEY", api_key), ("TELEGRAM_BOT_TOKEN", token),
                               ("TELEGRAM_CHAT_ID", chat_id)) if not v]
     if missing:
@@ -556,16 +750,31 @@ def main() -> int:
 
     cfg = Config.from_env()
     client = OddsClient(api_key)
+    now_et = now.astimezone(ET)
     try:
         candidates = gather(client, cfg, now)
-        picks = choose(candidates, cfg)
-        print(f"{len(candidates)} priced sides checked, {len(picks)} picks chosen")
-        msg = format_message(picks, now.astimezone(ET), client.remaining, client.credits_used_this_run,
-                             cfg.num_picks)
+        researched = False
+        if claude_key:
+            shortlist = choose(candidates, cfg, limit=cfg.num_picks + 6)
+            try:
+                text = call_claude(claude_key, research_payload(shortlist, now_et),
+                                   os.environ.get("RESEARCH_MODEL", "claude-sonnet-5-5"),
+                                   env_int("RESEARCH_SEARCHES", 25))
+                picks = apply_research(shortlist, parse_research(text))[: cfg.num_picks]
+                researched = True
+            except Exception as e:  # research is a bonus; fall back to market-only picks
+                print(f"Research step failed, sending market-only picks: {e}")
+                picks = choose(candidates, cfg)
+        else:
+            picks = choose(candidates, cfg)
+        print(f"{len(candidates)} priced sides checked, {len(picks)} picks chosen; "
+              f"credits used {client.credits_used_this_run}, remaining {client.remaining}")
+        msgs = format_messages(picks, now_et, client.remaining, client.credits_used_this_run,
+                               cfg.num_picks, researched)
     except Exception as e:  # tell the chat something went wrong rather than going silent
-        msg = f"⚠️ Picker failed today: {escape(str(e)[:300])}"
-        print(msg)
-    send_telegram(msg, token, chat_id)
+        msgs = [f"⚠️ Picker failed today: {escape(str(e)[:300])}"]
+        print(msgs[0])
+    send_telegram(msgs, token, chat_id)
     return 0
 
 

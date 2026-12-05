@@ -11,7 +11,7 @@ on:
 jobs:
   picks:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -28,11 +28,12 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           # Optional tuning, set under Settings > Secrets and variables > Actions > Variables
           NUM_PICKS: ${{ vars.NUM_PICKS || '10' }}
-          CREDIT_BUDGET: ${{ vars.CREDIT_BUDGET || '130' }}
-          PROP_EVENTS_PER_SPORT: ${{ vars.PROP_EVENTS_PER_SPORT || '4' }}
+          CREDIT_BUDGET: ${{ vars.CREDIT_BUDGET || '250' }}
+          PROP_EVENTS_PER_SPORT: ${{ vars.PROP_EVENTS_PER_SPORT || '6' }}
           FEATURED_REGIONS: ${{ vars.FEATURED_REGIONS || 'us,eu' }}
+          MIN_FILL_EDGE: ${{ vars.MIN_FILL_EDGE || '0.0' }}
           MIN_EDGE: ${{ vars.MIN_EDGE || '0.015' }}
           RESEARCH_MODEL: ${{ vars.RESEARCH_MODEL || 'claude-sonnet-5-5' }}
-          RESEARCH_SEARCHES: ${{ vars.RESEARCH_SEARCHES || '25' }}
+          RESEARCH_SEARCHES: ${{ vars.RESEARCH_SEARCHES || '20' }}
           BET_BOOKS: ${{ vars.BET_BOOKS || 'draftkings,fanduel' }}
         run: python picks.py

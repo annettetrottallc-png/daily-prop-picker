@@ -10,7 +10,8 @@ Every day at **11 AM Eastern**, this sends **10 picks ranked strongest to weakes
 4. Take the better price between DraftKings and FanDuel and compute **edge = fair probability × decimal price − 1**.
 5. Keep bets between −250 and +250 with an edge of 1.5% to 15%. Max 2 per game, one prop per player, never both sides.
 6. Score each bet (edge size, Pinnacle-anchored or not, how many books agree, book count, +1 for PRA) and rank.
-7. **Research (needs `ANTHROPIC_API_KEY`):** Claude with web search reviews the top 16: injuries and lineups, last 5/10 game numbers, minutes and usage, opponent defense and pace, rest, weather, line movement. It drops anything with a red flag (player out, stale line) and nudges the ranking up or down. The best 10 are sent.
+7. **Last-10 research (needs `ANTHROPIC_API_KEY`):** Claude with web search reviews a shortlist of 24 (at least 3 each of props, spreads, totals and moneylines) in parallel batches, built on each team's or player's last 10 games: game-by-game stat lines and hit rate vs the line for props, ATS records and margins for spreads, points for/against and O/U records for totals, records and splits for moneylines, plus injuries, usage, matchup, rest and weather. Red flags get dropped.
+8. **Final 10:** bets with a 1.5%+ price edge qualify; bets priced at fair or better (0%+) can fill remaining spots only when the last-10 research backs them. Ranked strongest to weakest.
 
 Telegram gets a ranked summary, then one detailed message per pick: research bullets, sources, market read, risk, and a ¼-Kelly stake suggestion.
 
@@ -29,8 +30,8 @@ Test with **Actions → Daily picks → Run workflow**.
 
 ## Costs
 
-- Odds API: about 100 credits a day, capped at 130 (~3,000–3,900/month).
-- Claude research: Sonnet plus up to 25 web searches, roughly $0.50–1 a day.
+- Odds API: about 120–200 credits a day, capped at 250.
+- Claude research: Sonnet plus up to 60 web searches across 3 batches, roughly $1.50–3 a day.
 
 ## Optional variables (Variables tab)
 
@@ -39,10 +40,11 @@ Test with **Actions → Daily picks → Run workflow**.
 | `NUM_PICKS` | 10 | Picks per day |
 | `BET_BOOKS` | `draftkings,fanduel` | Books to recommend |
 | `MIN_EDGE` | 0.015 | Minimum edge (0.02 = 2%) |
-| `CREDIT_BUDGET` | 130 | Max Odds API credits per run |
-| `PROP_EVENTS_PER_SPORT` | 4 | Games per sport for props (NBA uses 7; 0 turns props off) |
+| `CREDIT_BUDGET` | 250 | Max Odds API credits per run |
+| `PROP_EVENTS_PER_SPORT` | 6 | Games per sport for props (NBA uses 10; 0 turns props off) |
+| `MIN_FILL_EDGE` | 0.0 | Floor for research-backed fill picks |
 | `RESEARCH_MODEL` | `claude-sonnet-5-5` | Model for research |
-| `RESEARCH_SEARCHES` | 25 | Max web searches per day |
+| `RESEARCH_SEARCHES` | 20 | Max web searches per batch of 8 |
 
 ## Caveats
 

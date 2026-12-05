@@ -204,3 +204,39 @@ def test_schedule_gate(monkeypatch):
 def test_empty_day_message():
     msgs = format_messages([], NOW_ET, None, 16)
     assert len(msgs) == 1 and "Sitting out" in msgs[0]
+
+
+def test_fill_tier_needs_research_support():
+    cfg = Config()
+    cands = all_candidates(cfg)
+    # Near-fair bet: FanDuel side of a market priced right at fair.
+    near = [c for c in cands if 0 <= c.edge < cfg.min_edge]
+    edge_picks = [c for c in cands if c.edge >= cfg.min_edge]
+    assert edge_picks
+    shortlist = choose(cands, cfg, limit=24, min_edge=cfg.min_fill_edge, seed_rounds=3)
+    assert {"prop", "spread", "total", "moneyline"} <= {c.kind for c in shortlist}
+    # Without research, near-fair picks are excluded.
+    final = picks.final_selection(shortlist, cfg)
+    assert all(c.edge >= cfg.min_edge for c in final)
+    # With positive research they can fill.
+    for c in shortlist:
+        if c.edge < cfg.min_edge:
+            c.research, c.research_adj = {"last10": "7/10 over"}, 1.5
+    final2 = picks.final_selection(shortlist, cfg)
+    assert len(final2) >= len(final)
+
+
+def test_research_all_maps_batch_ids(monkeypatch):
+    cfg = Config()
+    shortlist = choose(all_candidates(cfg), cfg, limit=24, min_edge=0.0, seed_rounds=3)
+
+    def fake_call(key, prompt, model, n):
+        count = prompt.count("\n", prompt.index("Candidates:"))
+        return json.dumps([{"id": i, "verdict": "bet", "adj": 0, "last10": f"l{i}"} for i in range(1, count)])
+
+    monkeypatch.setattr(picks, "call_claude", fake_call)
+    res = picks.research_all(shortlist, "k", "m", 5, NOW_ET, batch=4, log=lambda *_: None)
+    assert sorted(d["id"] for d in res) == list(range(1, len(shortlist) + 1))
+    kept = apply_research(shortlist, res, log=lambda *_: None)
+    msgs = format_messages(kept[:3], NOW_ET, None, 0, researched=True)
+    assert "Last 10:" in msgs[1]

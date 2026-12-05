@@ -46,7 +46,7 @@ PROP_MARKETS = {
 }
 
 # NBA gets props pulled for more games than the other sports.
-PROP_EVENTS_OVERRIDE = {"basketball_nba": 7}
+PROP_EVENTS_OVERRIDE = {"basketball_nba": 10}
 
 MARKET_LABELS = {
     "h2h": "Moneyline",
@@ -93,9 +93,10 @@ class Config:
     hours_ahead: int = 20
     featured_regions: str = "us,eu"
     prop_regions: str = "us"
-    prop_events_per_sport: int = 4
-    credit_budget: int = 130
+    prop_events_per_sport: int = 6
+    credit_budget: int = 250
     min_edge: float = 0.015       # 1.5% expected value
+    min_fill_edge: float = 0.0    # floor for research-backed picks used to fill out the 10
     max_edge: float = 0.15        # above this the line is probably stale or an error
     min_books: int = 3
     min_american: int = -250
@@ -111,9 +112,10 @@ class Config:
             hours_ahead=env_int("HOURS_AHEAD", 20),
             featured_regions=os.environ.get("FEATURED_REGIONS", "us,eu"),
             prop_regions=os.environ.get("PROP_REGIONS", "us"),
-            prop_events_per_sport=env_int("PROP_EVENTS_PER_SPORT", 4),
-            credit_budget=env_int("CREDIT_BUDGET", 130),
+            prop_events_per_sport=env_int("PROP_EVENTS_PER_SPORT", 6),
+            credit_budget=env_int("CREDIT_BUDGET", 250),
             min_edge=env_float("MIN_EDGE", 0.015),
+            min_fill_edge=env_float("MIN_FILL_EDGE", 0.0),
             max_edge=env_float("MAX_EDGE", 0.15),
             min_books=env_int("MIN_BOOKS", 3),
             bet_books=frozenset(b.strip() for b in books.split(",") if b.strip()),
@@ -341,20 +343,22 @@ def candidates_from_event(event: dict, sport: str, cfg: Config) -> list[Pick]:
     return picks
 
 
-def qualifies(p: Pick, cfg: Config) -> bool:
+def qualifies(p: Pick, cfg: Config, min_edge: float | None = None) -> bool:
     am = decimal_to_american(p.price)
     in_range = cfg.min_american <= am <= cfg.max_american
-    return in_range and cfg.min_edge <= p.edge <= cfg.max_edge
+    floor = cfg.min_edge if min_edge is None else min_edge
+    return in_range and floor <= p.edge <= cfg.max_edge
 
 
-def choose(picks: list[Pick], cfg: Config, limit: int | None = None) -> list[Pick]:
+def choose(picks: list[Pick], cfg: Config, limit: int | None = None,
+           min_edge: float | None = None, seed_rounds: int = 1) -> list[Pick]:
     """Strongest first, while making sure each bet type is represented when one qualifies.
 
     Rules: never both sides of a market, at most `max_picks_per_game` per game, and one
     prop per player (PRA and points on the same player are basically the same bet).
     """
     limit = limit or cfg.num_picks
-    pool = sorted((p for p in picks if qualifies(p, cfg)), key=lambda p: p.score, reverse=True)
+    pool = sorted((p for p in picks if qualifies(p, cfg, min_edge)), key=lambda p: p.score, reverse=True)
     chosen: list[Pick] = []
     used_sides: set[tuple] = set()
     used_players: set[tuple] = set()
@@ -375,10 +379,11 @@ def choose(picks: list[Pick], cfg: Config, limit: int | None = None) -> list[Pic
 
     seeds = (lambda p: p.market == PRA, lambda p: p.kind == "prop", lambda p: p.kind == "spread",
              lambda p: p.kind == "total", lambda p: p.kind == "moneyline")
-    for want in seeds:
-        for p in pool:
-            if want(p) and try_add(p):
-                break
+    for _ in range(seed_rounds):
+        for want in seeds:
+            for p in pool:
+                if want(p) and try_add(p):
+                    break
     for p in pool:
         if len(chosen) >= limit:
             break
@@ -480,8 +485,14 @@ def kind_label(p: Pick) -> str:
             "moneyline": "Moneyline"}[p.kind]
 
 
+def tier(p: Pick, min_edge: float) -> str:
+    if p.edge >= min_edge:
+        return "💲 price edge" + (" + form" if p.research_adj > 0 else "")
+    return "📈 form pick (price near fair)"
+
+
 def format_messages(picks: list[Pick], now_et: datetime, remaining: int | None, used: int,
-                    target: int = 10, researched: bool = False) -> list[str]:
+                    target: int = 10, researched: bool = False, min_edge: float = 0.015) -> list[str]:
     """One summary message, then one detailed message per pick (strongest first)."""
     date = f"{now_et:%a %b} {now_et.day}"
     if not picks:
@@ -511,13 +522,15 @@ def format_messages(picks: list[Pick], now_et: datetime, remaining: int | None, 
             f"<b>#{i} · {icon} {name} · {kind_label(p)} · {grade}</b>\n"
             f"<b>{escape(describe(p))}</b>  {fmt_american(p.price)} @ {escape(book_name(p.book))}\n"
             f"<i>{escape(p.matchup)} · {start:%-I:%M %p} ET</i>\n"
-            f"Fair {fair_to_american(p.fair_prob)} · edge +{p.edge * 100:.1f}% · "
-            f"stake {stake_pct(p):.1f}% · {why}"
+            f"Fair {fair_to_american(p.fair_prob)} · edge {p.edge * 100:+.1f}% · "
+            f"stake {stake_pct(p):.1f}% · {tier(p, min_edge)}"
         ]
         r = p.research or {}
         risk = default_risk(p)
         if r:
             block = ""
+            if r.get("last10"):
+                block += f"📊 <b>Last 10:</b> {escape(str(r['last10']))}\n"
             if r.get("headline"):
                 block += f"📝 <i>{escape(str(r['headline']))}</i>\n"
             points = [str(x) for x in r.get("points", []) if str(x).strip()]
@@ -540,16 +553,19 @@ def format_messages(picks: list[Pick], now_et: datetime, remaining: int | None, 
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
 
 RESEARCH_INSTRUCTIONS = """You are a sharp sports betting analyst. Today is {today} (US Eastern).
-Below are candidate bets that already beat the market's no-vig fair odds. Use web search to
-research every one of them, then return ONLY a JSON array (no prose before or after).
+Below are candidate bets priced at or better than the market's no-vig fair odds. Use web
+search to research every one of them, built on each team's or player's LAST 10 GAMES, then
+return ONLY a JSON array (no prose before or after).
 
-For player props (especially PRA = points+rebounds+assists): the player's season average and
-last 5 and last 10 game numbers for that exact stat, minutes trend, usage changes from
-teammates being out, the opponent's defense against that position and its pace, rest or
-back-to-back, and current injury/lineup status.
-For spreads, totals and moneylines: injuries and lineup news, recent form and ATS/over-under
-records, pace and offensive/defensive efficiency, rest and travel, weather for football,
-and any notable line movement.
+Required last-10 data (football: last 10 games may span two seasons; say so if fewer):
+- Player props (especially PRA = points+rebounds+assists): the player's results for that exact
+  stat in each of the last 10 games, the last-10 average, how many of the 10 cleared this line
+  (e.g. "7/10 over 38.5"), season average, minutes trend.
+- Spreads: both teams' last-10 straight-up and ATS records and average scoring margin.
+- Totals: both teams' last-10 points scored and allowed per game and over/under record.
+- Moneylines: both teams' last-10 records, home/away splits, average margin.
+Then add context: injuries and lineup news, teammates out (usage), opponent defense vs the
+position and pace, rest/back-to-back and travel, weather for football, line movement.
 
 Rules:
 - Use real, specific numbers with the timeframe ("27.1 PRA over last 10"). Never invent a
@@ -557,13 +573,15 @@ Rules:
 - verdict "pass" if the player is out/doubtful/on a minutes limit, or news makes the line
   stale or the bet clearly bad. Otherwise "bet".
 - adj: +1 if the research clearly supports the bet, 0 if neutral or mixed, -1 if it cuts against it.
+- last10: one line, max 160 characters, the key last-10 numbers for this exact bet
+  (e.g. "Avg 41.3 PRA, 7/10 over 38.5, 36.8 min" or "Knicks 7-3 ATS, +6.1 avg margin; Celtics 4-6 ATS").
 - headline: one sentence, max 120 characters, the single best reason (or why to pass).
 - points: 3 to 5 bullets, each max 220 characters, the evidence.
 - risk: one sentence on what could make it lose.
 - sources: short names of the sites you used (e.g. "ESPN", "Basketball Reference").
 
 Output format, one object per candidate, same ids:
-[{{"id": 1, "verdict": "bet", "adj": 1, "headline": "...", "points": ["..."], "risk": "...", "sources": ["..."]}}]
+[{{"id": 1, "verdict": "bet", "adj": 1, "last10": "...", "headline": "...", "points": ["..."], "risk": "...", "sources": ["..."]}}]
 
 Candidates:
 {candidates}
@@ -576,7 +594,7 @@ def research_payload(picks: list[Pick], now_et: datetime) -> str:
         start = p.commence.astimezone(ET)
         rows.append(
             f"{i}. [{SPORTS[p.sport][0]}] {describe(p)} at {fmt_american(p.price)} ({book_name(p.book)}) | "
-            f"{p.matchup}, {start:%a %-I:%M %p} ET | fair win chance {p.fair_prob:.1%}, edge +{p.edge * 100:.1f}%"
+            f"{p.matchup}, {start:%a %-I:%M %p} ET | fair win chance {p.fair_prob:.1%}, edge {p.edge * 100:+.1f}%"
         )
     return RESEARCH_INSTRUCTIONS.format(today=f"{now_et:%A %B} {now_et.day}, {now_et.year}",
                                         candidates="\n".join(rows))
@@ -605,6 +623,42 @@ def call_claude(api_key: str, prompt: str, model: str, max_searches: int,
             break
         messages.append({"role": "assistant", "content": data["content"]})
     return "".join(texts)
+
+
+def research_all(picks: list[Pick], api_key: str, model: str, searches_per_batch: int,
+                 now_et: datetime, batch: int = 8, log: Callable[[str], None] = print) -> list[dict]:
+    """Research picks in parallel batches; returns results with ids matching the full list."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    chunks = [picks[i:i + batch] for i in range(0, len(picks), batch)]
+
+    def run(idx_chunk):
+        idx, chunk = idx_chunk
+        try:
+            text = call_claude(api_key, research_payload(chunk, now_et), model, searches_per_batch)
+            out = parse_research(text)
+        except Exception as e:
+            log(f"research batch {idx + 1} failed: {e}")
+            return []
+        for d in out:
+            try:
+                d["id"] = int(d["id"]) + idx * batch
+            except (TypeError, ValueError):
+                pass
+        return out
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        results = [d for part in pool.map(run, enumerate(chunks)) for d in part]
+    if not results:
+        raise RuntimeError("all research batches failed")
+    return results
+
+
+def final_selection(researched: list[Pick], cfg: Config) -> list[Pick]:
+    """Price-edge picks always qualify; near-fair picks only when their last-10 research backs them."""
+    eligible = [p for p in researched
+                if p.edge >= cfg.min_edge or (p.research and p.research_adj > 0)]
+    return choose(eligible, cfg, min_edge=cfg.min_fill_edge)
 
 
 def parse_research(text: str) -> list[dict]:
@@ -755,12 +809,16 @@ def main() -> int:
         candidates = gather(client, cfg, now)
         researched = False
         if claude_key:
-            shortlist = choose(candidates, cfg, limit=cfg.num_picks + 6)
+            # Shortlist: every price-edge bet plus near-fair bets, with each bet type represented
+            # at least 3 times, so last-10 research can fill out the 10.
+            shortlist = choose(candidates, cfg, limit=env_int("SHORTLIST", 24),
+                               min_edge=cfg.min_fill_edge, seed_rounds=3)
+            print(f"researching {len(shortlist)} candidates")
             try:
-                text = call_claude(claude_key, research_payload(shortlist, now_et),
-                                   os.environ.get("RESEARCH_MODEL", "claude-sonnet-5-5"),
-                                   env_int("RESEARCH_SEARCHES", 25))
-                picks = apply_research(shortlist, parse_research(text))[: cfg.num_picks]
+                results = research_all(shortlist, claude_key,
+                                       os.environ.get("RESEARCH_MODEL", "claude-sonnet-5-5"),
+                                       env_int("RESEARCH_SEARCHES", 20), now_et)
+                picks = final_selection(apply_research(shortlist, results), cfg)
                 researched = True
             except Exception as e:  # research is a bonus; fall back to market-only picks
                 print(f"Research step failed, sending market-only picks: {e}")
@@ -770,7 +828,9 @@ def main() -> int:
         print(f"{len(candidates)} priced sides checked, {len(picks)} picks chosen; "
               f"credits used {client.credits_used_this_run}, remaining {client.remaining}")
         msgs = format_messages(picks, now_et, client.remaining, client.credits_used_this_run,
-                               cfg.num_picks, researched)
+                               cfg.num_picks, researched, cfg.min_edge)
+        for i, p in enumerate(picks, 1):
+            print(f"{i:>2}. {p.score:5.2f} {p.edge * 100:+.1f}% {describe(p)} {fmt_american(p.price)} {p.book}")
     except Exception as e:  # tell the chat something went wrong rather than going silent
         msgs = [f"⚠️ Picker failed today: {escape(str(e)[:300])}"]
         print(msgs[0])

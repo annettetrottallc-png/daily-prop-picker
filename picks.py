@@ -716,25 +716,42 @@ def call_claude(api_key: str, prompt: str, model: str, max_searches: int,
                 session: requests.Session | None = None) -> str:
     s = session or requests.Session()
     messages: list[dict] = [{"role": "user", "content": prompt}]
-    texts: list[str] = []
-    for _ in range(6):  # pause_turn continuations
-        r = s.post(
-            ANTHROPIC_URL,
-            headers={"x-api-key": api_key, "anthropic-version": "2023-06-01",
-                     "content-type": "application/json"},
-            json={"model": model, "max_tokens": 16000, "messages": messages,
-                  "tools": [{"type": "web_search_20250305", "name": "web_search",
-                             "max_uses": max_searches}]},
-            timeout=600,
-        )
+    tools = [{"type": "web_search_20250305", "name": "web_search", "max_uses": max_searches}]
+
+    def post(extra: dict | None = None) -> dict:
+        body = {"model": model, "max_tokens": 16000, "messages": messages, "tools": tools}
+        body.update(extra or {})
+        r = s.post(ANTHROPIC_URL,
+                   headers={"x-api-key": api_key, "anthropic-version": "2023-06-01",
+                            "content-type": "application/json"},
+                   json=body, timeout=600)
         if r.status_code != 200:
             raise RuntimeError(f"Claude API {r.status_code}: {r.text[:200]}")
-        data = r.json()
+        return r.json()
+
+    texts: list[str] = []
+    data: dict = {}
+    for _ in range(6):  # pause_turn continuations
+        data = post()
         texts.extend(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
         if data.get("stop_reason") != "pause_turn":
             break
         messages.append({"role": "assistant", "content": data["content"]})
-    return "".join(texts)
+    text = "".join(texts)
+    try:
+        parse_research(text)
+        return text
+    except (ValueError, json.JSONDecodeError):
+        pass
+    # The model wrote prose or ran out of searches before the JSON: ask for the JSON only.
+    print(f"research reply had no usable JSON (stop: {data.get('stop_reason')}); asking again")
+    if data.get("content"):
+        messages.append({"role": "assistant", "content": data["content"]})
+    messages.append({"role": "user", "content":
+                     "Now output ONLY the JSON array for every candidate id, using what you found "
+                     "(say 'not found' where data is missing). No other text."})
+    data = post({"tool_choice": {"type": "none"}})
+    return "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
 
 
 def research_all(picks: list[Pick], api_key: str, model: str, searches_per_batch: int,

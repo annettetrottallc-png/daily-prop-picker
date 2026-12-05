@@ -277,3 +277,27 @@ def test_parlay_one_book_one_leg_per_game():
         expected *= pr
     assert abs(parlay["price"] - expected) < 1e-9
     assert "Pays" in picks.format_parlay(parlay)
+
+
+def test_call_claude_asks_again_for_json():
+    calls = []
+
+    class R:
+        status_code = 200
+
+        def __init__(self, d):
+            self._d = d
+
+        def json(self):
+            return self._d
+
+    class S:
+        def post(self, url, headers, json, timeout):
+            calls.append(json)
+            if len(calls) == 1:
+                return R({"stop_reason": "end_turn", "content": [{"type": "text", "text": "Here is my research..."}]})
+            assert json["tool_choice"] == {"type": "none"}
+            return R({"stop_reason": "end_turn", "content": [{"type": "text", "text": '[{"id": 1, "verdict": "bet"}]'}]})
+
+    out = call_claude("k", "p", "m", 5, session=S())
+    assert parse_research(out)[0]["id"] == 1 and len(calls) == 2

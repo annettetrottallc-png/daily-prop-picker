@@ -11,7 +11,7 @@ Bets are player props, spreads, game totals and moneylines (3-way for soccer), p
 ## How picks are chosen
 
 1. Pull moneylines, spreads and totals for every game (US + EU books, so Pinnacle is the sharp reference).
-2. Pull player props: PRA, points, rebounds, assists and threes for 7 NBA games; PRA, points and rebounds for college basketball; yardage and receptions for football.
+2. Pull player props: PRA, points, rebounds, assists and threes for 7 NBA games; PRA, points and rebounds for college basketball; for the NFL, passing yards and TDs, rushing, receiving and rush+rec yards and receptions on every game; yardage props for college football.
 3. For each market (2-way, or 3-way for soccer moneylines), remove the vig to get a **fair probability**: Pinnacle's line if available, otherwise the median of at least 3 books.
 4. Take the better price between DraftKings and FanDuel and compute **edge = fair probability × decimal price − 1**.
 5. Keep bets between −250 and +250 with an edge of 1.5% to 15%. Max 2 per game, one prop per player, never both sides.

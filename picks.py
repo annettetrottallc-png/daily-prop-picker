@@ -55,13 +55,15 @@ PRA = "player_points_rebounds_assists"
 
 PROP_MARKETS = {
     "basketball_nba": [PRA, "player_points", "player_rebounds", "player_assists", "player_threes"],
-    "americanfootball_nfl": ["player_pass_yds", "player_rush_yds", "player_reception_yds", "player_receptions"],
+    "americanfootball_nfl": ["player_pass_yds", "player_pass_tds", "player_rush_yds", "player_reception_yds",
+                             "player_receptions", "player_rush_reception_yds"],
     "americanfootball_ncaaf": ["player_pass_yds", "player_rush_yds", "player_reception_yds"],
     "basketball_ncaab": [PRA, "player_points", "player_rebounds"],
 }
 
 # NBA gets props pulled for more games than the other sports.
-PROP_EVENTS_OVERRIDE = {"basketball_nba": 10}
+# NBA and NFL get props pulled for (almost) every game; NFL Sundays have ~13 games.
+PROP_EVENTS_OVERRIDE = {"basketball_nba": 10, "americanfootball_nfl": 16}
 
 MARKET_LABELS = {
     "h2h": "Moneyline",
@@ -76,6 +78,8 @@ MARKET_LABELS = {
     "player_rush_yds": "rush yds",
     "player_reception_yds": "rec yds",
     "player_receptions": "receptions",
+    "player_pass_tds": "pass TDs",
+    "player_rush_reception_yds": "rush+rec yds",
 }
 
 # Books used only as a price reference, never recommended (offshore, sharp or exchange).

@@ -16,8 +16,8 @@ Bets are player props, spreads, game totals and moneylines (3-way for soccer), p
 4. Take the better price between DraftKings and FanDuel and compute **edge = fair probability × decimal price − 1**.
 5. Keep bets between −250 and +250 with an edge of 1.5% to 15%. Max 2 per game, one prop per player, never both sides.
 6. Score each bet (edge size, Pinnacle-anchored or not, how many books agree, book count, +1 for PRA) and rank.
-7. **Last-10 research (needs `ANTHROPIC_API_KEY`):** Claude with web search reviews a shortlist of 7 per sport in parallel batches, built on each team's or player's last 10 games: game-by-game stat lines and hit rate vs the line for props, ATS records and margins for spreads, points for/against and O/U records for totals, records and splits for moneylines, W-D-L, goals and xG for soccer, plus injuries, usage, rotation, matchup, rest and weather. Red flags get dropped.
-8. **Final 5 per sport:** bets with a 1.5%+ price edge qualify; "form picks" priced up to 2% under fair can fill remaining spots only when the last-10 research backs them; they're labelled as such. Ranked strongest to weakest.
+7. **Last-10 research (needs `ANTHROPIC_API_KEY`):** Claude with web search reviews a shortlist of 9 per sport in parallel batches, built on each team's or player's last 10 games: game-by-game stat lines and hit rate vs the line for props, ATS records and margins for spreads, points for/against and O/U records for totals, records and splits for moneylines, W-D-L, goals and xG for soccer, plus injuries, usage, rotation, matchup, rest and weather. Red flags get dropped.
+8. **Final 5 per sport:** bets with a 1.5%+ price edge qualify; "form picks" at standard prices (up to 5% under fair, e.g. −110)  can fill remaining spots only when the last-10 research backs them; they're labelled as such. Ranked strongest to weakest.
 9. **Parlay:** the best 4 legs from the day's picks, one per game, all priced at the same book so it's one ticket. Shows the payout, true hit chance and edge.
 
 Telegram gets a summary by sport, then one detailed message per pick, then the parlay. Each pick has: research bullets, sources, market read, risk, and a ¼-Kelly stake suggestion.
@@ -38,7 +38,7 @@ Test with **Actions → Daily picks → Run workflow**.
 ## Costs
 
 - Odds API: about 150–250 credits a day, capped at 300.
-- Claude research: Haiku plus up to 30 web searches across 3 batches, roughly $0.30–0.40 a day (~$10/month). Set `RESEARCH_MODEL` to `claude-sonnet-5-5` and `RESEARCH_SEARCHES` to `20` for deeper write-ups at ~$2–4 a day.
+- Claude research: Haiku plus up to 40 web searches across 4 batches, roughly $0.40–0.60 a day (~$15/month). Set `RESEARCH_MODEL` to `claude-sonnet-5-5` and `RESEARCH_SEARCHES` to `20` for deeper write-ups at ~$2–4 a day.
 
 ## Optional variables (Variables tab)
 
@@ -50,10 +50,10 @@ Test with **Actions → Daily picks → Run workflow**.
 | `MIN_EDGE` | 0.015 | Minimum edge (0.02 = 2%) |
 | `CREDIT_BUDGET` | 250 | Max Odds API credits per run |
 | `PROP_EVENTS_PER_SPORT` | 6 | Games per sport for props (NBA uses 10; 0 turns props off) |
-| `MIN_FILL_EDGE` | -0.02 | Floor for research-backed fill picks |
+| `MIN_FILL_EDGE` | -0.05 | Floor for research-backed fill picks |
 | `RESEARCH_MODEL` | `claude-haiku-5-5` | Model for research |
 | `RESEARCH_SEARCHES` | 10 | Max web searches per batch of 8 |
-| `SHORTLIST_PER_SPORT` | 7 | Bets researched per sport |
+| `SHORTLIST_PER_SPORT` | 9 | Bets researched per sport |
 
 ## Caveats
 

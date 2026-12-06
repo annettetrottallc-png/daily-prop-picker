@@ -117,7 +117,7 @@ class Config:
     prop_events_per_sport: int = 6
     credit_budget: int = 300
     min_edge: float = 0.015       # 1.5% expected value
-    min_fill_edge: float = -0.02  # research-backed "form picks" may be priced up to 2% under fair
+    min_fill_edge: float = -0.05  # research-backed "form picks" may be priced up to 5% under fair (standard -110)
     max_edge: float = 0.15        # above this the line is probably stale or an error
     min_books: int = 3
     min_american: int = -250
@@ -137,7 +137,7 @@ class Config:
             prop_events_per_sport=env_int("PROP_EVENTS_PER_SPORT", 6),
             credit_budget=env_int("CREDIT_BUDGET", 300),
             min_edge=env_float("MIN_EDGE", 0.015),
-            min_fill_edge=env_float("MIN_FILL_EDGE", -0.02),
+            min_fill_edge=env_float("MIN_FILL_EDGE", -0.05),
             max_edge=env_float("MAX_EDGE", 0.15),
             min_books=env_int("MIN_BOOKS", 3),
             bet_books=frozenset(b.strip() for b in books.split(",") if b.strip()),
@@ -519,7 +519,7 @@ def kind_label(p: Pick) -> str:
 def tier(p: Pick, min_edge: float) -> str:
     if p.edge >= min_edge:
         return "💲 price edge" + (" + last-10 form" if p.research_adj > 0 else "")
-    return "📈 form pick: last-10 backed, price slightly under fair"
+    return "📈 form pick: last-10 backed, standard price (no price edge)"
 
 
 def pick_detail(p: Pick, label: str, min_edge: float) -> str:
@@ -948,7 +948,7 @@ def main() -> int:
         if claude_key:
             # Shortlist per sport: price-edge bets plus near-fair bets, each bet type
             # represented, so last-10 research can fill out every category.
-            per_cat = env_int("SHORTLIST_PER_SPORT", 7)
+            per_cat = env_int("SHORTLIST_PER_SPORT", 9)
             shortlist: list[Pick] = []
             for cat in CATEGORIES:
                 shortlist += choose(by_sport_cat[cat], cfg, limit=per_cat,

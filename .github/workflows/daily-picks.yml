@@ -2,10 +2,11 @@ name: Daily picks
 
 on:
   schedule:
-    # 11 AM Eastern: 15:00 UTC during daylight time, 16:00 UTC during standard time.
-    # Both fire; picks.py only continues on the one that matches today's offset.
-    - cron: "0 15 * * *"
-    - cron: "0 16 * * *"
+    # Scheduled for 10:20 AM Eastern so the picks land by about 11: GitHub usually starts
+    # scheduled runs 15-45 minutes late. 14:20 UTC is daylight time, 15:20 UTC is standard
+    # time; both fire and picks.py only continues on the one that matches today's offset.
+    - cron: "20 14 * * *"
+    - cron: "20 15 * * *"
   workflow_dispatch: {}   # "Run workflow" button for an on-demand slate
 
 jobs:

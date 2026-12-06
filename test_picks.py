@@ -194,11 +194,11 @@ def test_bet_books_filter():
 
 
 def test_schedule_gate(monkeypatch):
-    winter = datetime(2026, 12, 5, 16, tzinfo=timezone.utc)
+    winter = datetime(2026, 12, 5, 16, tzinfo=timezone.utc)  # a late start still counts
     summer = datetime(2026, 7, 5, 15, tzinfo=timezone.utc)
-    monkeypatch.setenv("SCHEDULE", "0 16 * * *")
+    monkeypatch.setenv("SCHEDULE", "20 15 * * *")
     assert picks.should_run_now(winter) and not picks.should_run_now(summer)
-    monkeypatch.setenv("SCHEDULE", "0 15 * * *")
+    monkeypatch.setenv("SCHEDULE", "20 14 * * *")
     assert picks.should_run_now(summer) and not picks.should_run_now(winter)
     monkeypatch.delenv("SCHEDULE")
     assert picks.should_run_now(winter)

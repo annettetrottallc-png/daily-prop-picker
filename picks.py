@@ -909,20 +909,20 @@ def gather(client: OddsClient, cfg: Config, now: datetime, log: Callable[[str], 
 
 
 def should_run_now(now_utc: datetime) -> bool:
-    """GitHub cron is UTC, so the workflow fires at both 15:00 and 16:00 UTC.
-    Only the run that lands in the 11 o'clock ET hour proceeds (handles DST).
+    """GitHub cron is UTC, so the workflow fires at both 14:20 and 15:20 UTC.
+    Only the one that is 10:20 AM ET today proceeds (handles DST).
     Manual runs (no SCHEDULE) always proceed."""
     schedule = os.environ.get("SCHEDULE", "").strip()
     if not schedule:
         return True
-    expected_utc_hour = 15 if now_utc.astimezone(ET).utcoffset() == timedelta(hours=-4) else 16
+    expected_utc_hour = 14 if now_utc.astimezone(ET).utcoffset() == timedelta(hours=-4) else 15
     return schedule.split()[1] == str(expected_utc_hour)
 
 
 def main() -> int:
     now = datetime.now(timezone.utc).replace(microsecond=0)
     if not should_run_now(now):
-        print("Not the 11 AM ET slot for this time of year; exiting.")
+        print("Not the 10:20 AM ET slot for this time of year; exiting.")
         return 0
 
     api_key = os.environ.get("ODDS_API_KEY")

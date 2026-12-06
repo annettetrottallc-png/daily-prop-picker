@@ -814,9 +814,11 @@ def link_opposites(shortlist: list[Pick], candidates: list[Pick]) -> None:
 
 
 def final_selection(researched: list[Pick], cfg: Config) -> list[Pick]:
-    """Price-edge picks always qualify; near-fair picks only when their last-10 research backs them."""
+    """Price-edge picks always qualify; standard-price picks only when last-10 research backed them."""
+    # Research already dropped red flags ("pass"); anything it backed (bet or flip) with
+    # neutral-or-better form can fill a spot at a standard price.
     eligible = [p for p in researched
-                if p.edge >= cfg.min_edge or (p.research and p.research_adj > 0)]
+                if p.edge >= cfg.min_edge or (p.research and p.research_adj >= 0)]
     return choose(eligible, cfg, min_edge=cfg.min_fill_edge)
 
 

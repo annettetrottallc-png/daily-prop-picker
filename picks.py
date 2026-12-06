@@ -229,6 +229,7 @@ class Pick:
     book_fair: dict[str, float] = field(default_factory=dict)     # every book's no-vig prob for this side
     research_adj: float = 0.0                                     # nudge from the news/stats review
     research: dict | None = None                                  # write-up from the news/stats review
+    opposite: "Pick | None" = field(default=None, compare=False, repr=False)  # other side of the same line
 
     @property
     def edge(self) -> float:
@@ -662,9 +663,10 @@ def build_parlay(picks: list[Pick], cfg: Config) -> dict | None:
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
 
 RESEARCH_INSTRUCTIONS = """You are a sharp sports betting analyst. Today is {today} (US Eastern).
-Below are candidate bets priced at or better than the market's no-vig fair odds. Use web
-search to research every one of them, built on each team's or player's LAST 10 GAMES, then
-return ONLY a JSON array (no prose before or after).
+Below are candidate bets. Pricing is already handled by our odds model, so do NOT judge
+the price, odds or edge. Your only job is to judge each bet on the team's or player's LAST 10
+GAMES plus current news, and decide which side of the line that evidence supports. Use web
+search, then return ONLY a JSON array (no prose before or after).
 
 Required last-10 data (football: last 10 games may span two seasons; say so if fewer):
 - Player props (especially PRA = points+rebounds+assists): the player's results for that exact
@@ -686,9 +688,13 @@ and reuse one search for every bet on the same game or team.
 Rules:
 - Use real, specific numbers with the timeframe ("27.1 PRA over last 10"). Never invent a
   stat; if you cannot find something, say so.
-- verdict "pass" if the player is out/doubtful/on a minutes limit, or news makes the line
-  stale or the bet clearly bad. Otherwise "bet".
-- adj: +1 if the research clearly supports the bet, 0 if neutral or mixed, -1 if it cuts against it.
+- verdict:
+  "bet"  = the last 10 and news support the listed side.
+  "flip" = the evidence clearly supports the OTHER side shown ("other side: ...") instead.
+  "pass" = red flags (player out/doubtful/minutes limit, QB change, heavy rotation) or the
+           evidence doesn't clearly favour either side.
+- adj (for the side you're backing, i.e. the other side when you flip): +1 if the last 10
+  clearly support it (e.g. 7/10 or better over the line, strong trend), 0 if only mildly.
 - last10: one line, max 160 characters, the key last-10 numbers for this exact bet
   (e.g. "Avg 41.3 PRA, 7/10 over 38.5, 36.8 min" or "Knicks 7-3 ATS, +6.1 avg margin; Celtics 4-6 ATS").
 - headline: one sentence, max 120 characters, the single best reason (or why to pass).
@@ -708,9 +714,9 @@ def research_payload(picks: list[Pick], now_et: datetime) -> str:
     rows = []
     for i, p in enumerate(picks, 1):
         start = p.commence.astimezone(ET)
+        other = f" | other side: {describe(p.opposite)}" if p.opposite else ""
         rows.append(
-            f"{i}. [{SPORTS[p.sport][0]}] {describe(p)} at {fmt_american(p.price)} ({book_name(p.book)}) | "
-            f"{p.matchup}, {start:%a %-I:%M %p} ET | fair win chance {p.fair_prob:.1%}, edge {p.edge * 100:+.1f}%"
+            f"{i}. [{SPORTS[p.sport][0]}] {describe(p)} | {p.matchup}, {start:%a %-I:%M %p} ET{other}"
         )
     return RESEARCH_INSTRUCTIONS.format(today=f"{now_et:%A %B} {now_et.day}, {now_et.year}",
                                         candidates="\n".join(rows))
@@ -787,6 +793,26 @@ def research_all(picks: list[Pick], api_key: str, model: str, searches_per_batch
     return results
 
 
+def link_opposites(shortlist: list[Pick], candidates: list[Pick]) -> None:
+    """Attach the other side of each shortlisted line (not for 3-way soccer moneylines)."""
+    index: dict[tuple, list[Pick]] = defaultdict(list)
+    for c in candidates:
+        index[(c.event_id, c.market, c.player)].append(c)
+    for p in shortlist:
+        group = index[(p.event_id, p.market, p.player)]
+        if p.market == "h2h" and any(c.selection == "Draw" for c in group):
+            continue
+        for c in group:
+            if c.selection == p.selection:
+                continue
+            if p.market == "spreads" and c.point != -(p.point or 0):
+                continue
+            if p.market not in ("h2h", "spreads") and c.point != p.point:
+                continue
+            p.opposite = c
+            break
+
+
 def final_selection(researched: list[Pick], cfg: Config) -> list[Pick]:
     """Price-edge picks always qualify; near-fair picks only when their last-10 research backs them."""
     eligible = [p for p in researched
@@ -815,13 +841,20 @@ def apply_research(picks: list[Pick], results: list[dict], log: Callable[[str], 
         if not r:
             kept.append(p)
             continue
-        if str(r.get("verdict", "bet")).lower() == "pass":
+        verdict = str(r.get("verdict", "bet")).lower()
+        if verdict == "pass":
             log(f"research pass: {describe(p)} - {r.get('headline', '')}")
             continue
         try:
             adj = max(-1, min(1, int(r.get("adj", 0))))
         except (TypeError, ValueError):
             adj = 0
+        if verdict == "flip":
+            if not p.opposite:
+                log(f"research flip without other side: {describe(p)}")
+                continue
+            log(f"research flip: {describe(p)} -> {describe(p.opposite)}")
+            p = p.opposite
         p.research_adj = 1.5 * adj
         p.research = r
         kept.append(p)
@@ -955,6 +988,7 @@ def main() -> int:
                                     min_edge=cfg.min_fill_edge, seed_rounds=2)
             print(f"researching {len(shortlist)} candidates")
             try:
+                link_opposites(shortlist, candidates)
                 results = research_all(shortlist, claude_key,
                                        os.environ.get("RESEARCH_MODEL", "claude-haiku-5-5"),
                                        env_int("RESEARCH_SEARCHES", 10), now_et)

@@ -301,3 +301,23 @@ def test_call_claude_asks_again_for_json():
 
     out = call_claude("k", "p", "m", 5, session=S())
     assert parse_research(out)[0]["id"] == 1 and len(calls) == 2
+
+
+def test_flip_switches_to_other_side():
+    cfg = Config()
+    cands = all_candidates(cfg)
+    under = [c for c in cands if c.market == PRA and c.selection == "Under"][0]
+    picks.link_opposites([under], cands)
+    assert under.opposite and under.opposite.selection == "Over" and under.opposite.point == under.point
+    kept = apply_research([under], [{"id": 1, "verdict": "flip", "adj": 1, "last10": "8/10 over"}],
+                          log=lambda *_: None)
+    assert kept[0] is under.opposite and kept[0].research_adj == 1.5
+    assert "other side: " in picks.research_payload([under], NOW_ET)
+    assert "edge" not in picks.research_payload([under], NOW_ET).split("Candidates:")[1]
+
+
+def test_no_flip_for_three_way():
+    cands = candidates_from_event(soccer_game(), "soccer_epl", Config())
+    ml = [c for c in cands if c.market == "h2h"][0]
+    picks.link_opposites([ml], cands)
+    assert ml.opposite is None

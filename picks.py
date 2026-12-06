@@ -723,7 +723,7 @@ def call_claude(api_key: str, prompt: str, model: str, max_searches: int,
     tools = [{"type": "web_search_20250305", "name": "web_search", "max_uses": max_searches}]
 
     def post(extra: dict | None = None) -> dict:
-        body = {"model": model, "max_tokens": 16000, "messages": messages, "tools": tools}
+        body = {"model": model, "max_tokens": 32000, "messages": messages, "tools": tools}
         body.update(extra or {})
         r = s.post(ANTHROPIC_URL,
                    headers={"x-api-key": api_key, "anthropic-version": "2023-06-01",

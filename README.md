@@ -1,6 +1,6 @@
 # Daily prop picker
 
-Every day **by about 11 AM Eastern** (scheduled 10:20, since GitHub starts scheduled runs late), this sends picks to Telegram in three separate categories, **5 per sport, each ranked strongest to weakest**, plus the **best 4-leg parlay**:
+Every morning, usually by about 10–11 AM Eastern (several start times are queued because GitHub starts scheduled runs late; the first one that starts sends, the rest skip), this sends picks to Telegram in three separate categories, **5 per sport, each ranked strongest to weakest**, plus the **best 4-leg parlay**:
 
 - 🏈 **Football:** NFL and college football
 - 🏀 **Basketball:** NBA and college basketball (PRA props get priority)

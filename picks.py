@@ -956,20 +956,17 @@ def gather(client: OddsClient, cfg: Config, now: datetime, log: Callable[[str], 
 
 
 def should_run_now(now_utc: datetime) -> bool:
-    """GitHub cron is UTC, so the workflow fires at both 14:20 and 15:20 UTC.
-    Only the one that is 10:20 AM ET today proceeds (handles DST).
-    Manual runs (no SCHEDULE) always proceed."""
-    schedule = os.environ.get("SCHEDULE", "").strip()
-    if not schedule:
+    """Scheduled runs only send between 9 AM and 4 PM Eastern (the workflow skips days that
+    were already sent). Manual runs (no SCHEDULE) always proceed."""
+    if not os.environ.get("SCHEDULE", "").strip():
         return True
-    expected_utc_hour = 14 if now_utc.astimezone(ET).utcoffset() == timedelta(hours=-4) else 15
-    return schedule.split()[1] == str(expected_utc_hour)
+    return 9 <= now_utc.astimezone(ET).hour < 16
 
 
 def main() -> int:
     now = datetime.now(timezone.utc).replace(microsecond=0)
     if not should_run_now(now):
-        print("Not the 10:20 AM ET slot for this time of year; exiting.")
+        print("Outside the 9 AM-4 PM ET sending window; exiting.")
         return 0
 
     api_key = os.environ.get("ODDS_API_KEY")
@@ -1032,6 +1029,8 @@ def main() -> int:
         msgs = [f"⚠️ Picker failed today: {escape(str(e)[:300])}"]
         print(msgs[0])
     send_telegram(msgs, token, chat_id)
+    with open("sent.marker", "w") as f:   # tells later scheduled runs today to skip
+        f.write(now.isoformat())
     return 0
 
 

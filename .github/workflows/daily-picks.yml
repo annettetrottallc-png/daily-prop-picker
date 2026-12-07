@@ -2,12 +2,17 @@ name: Daily picks
 
 on:
   schedule:
-    # Scheduled for 10:20 AM Eastern so the picks land by about 11: GitHub usually starts
-    # scheduled runs 15-45 minutes late. 14:20 UTC is daylight time, 15:20 UTC is standard
-    # time; both fire and picks.py only continues on the one that matches today's offset.
-    - cron: "20 14 * * *"
-    - cron: "20 15 * * *"
+    # GitHub often starts scheduled runs 15-60+ minutes late, so several start times are
+    # queued (9:05-10:05 AM ET in winter, 10:05-11:05 in summer). The first one to actually
+    # start sends the picks; the rest see today's "sent" marker and skip.
+    - cron: "5 14 * * *"
+    - cron: "35 14 * * *"
+    - cron: "5 15 * * *"
   workflow_dispatch: {}   # "Run workflow" button for an on-demand slate
+
+concurrency:
+  group: daily-picks      # never two runs at once, so the marker check can't race
+  cancel-in-progress: false
 
 jobs:
   picks:
@@ -20,7 +25,17 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install -r requirements.txt
+      - name: Today's date (Eastern)
+        id: day
+        run: echo "date=$(TZ=America/New_York date +%F)" >> "$GITHUB_OUTPUT"
+      - name: Already sent today?
+        id: sent
+        uses: actions/cache/restore@v4
+        with:
+          path: sent.marker
+          key: picks-sent-${{ steps.day.outputs.date }}
       - name: Build and send picks
+        if: steps.sent.outputs.cache-hit != 'true' || github.event_name == 'workflow_dispatch'
         env:
           SCHEDULE: ${{ github.event.schedule }}
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
@@ -40,3 +55,9 @@ jobs:
           SHORTLIST_PER_SPORT: ${{ vars.SHORTLIST_PER_SPORT || '9' }}
           BET_BOOKS: ${{ vars.BET_BOOKS || 'draftkings,fanduel' }}
         run: python picks.py
+      - name: Mark today as sent
+        if: hashFiles('sent.marker') != '' && steps.sent.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: sent.marker
+          key: picks-sent-${{ steps.day.outputs.date }}

@@ -120,7 +120,7 @@ class Config:
     min_fill_edge: float = -0.05  # research-backed "form picks" may be priced up to 5% under fair (standard -110)
     max_edge: float = 0.15        # above this the line is probably stale or an error
     min_books: int = 3
-    min_american: int = -250
+    min_american: int = -195      # no heavier favourites than -195, every sport
     max_american: int = 250
     max_picks_per_game: int = 2
     bet_books: frozenset[str] = frozenset()
@@ -259,7 +259,11 @@ class Pick:
         s += 1.5 if self.anchor == "Pinnacle" else 0
         s += 2 * self.agreement
         s += min(self.n_books, 10) * 0.15
-        s += 1.0 if self.market == PRA else 0          # Kelvin's favourite market
+        # Kelvin's favourite markets: NBA PRA Unders and 3-pointers made.
+        if self.market == PRA:
+            s += 1.5 if self.selection == "Under" else 0.5
+        if self.market == "player_threes":
+            s += 1.0
         return s + self.research_adj
 
     @property
@@ -405,7 +409,9 @@ def choose(picks: list[Pick], cfg: Config, limit: int | None = None,
         per_game[p.event_id] += 1
         return True
 
-    seeds = (lambda p: p.market == PRA, lambda p: p.kind == "prop", lambda p: p.kind == "spread",
+    seeds = (lambda p: p.market == PRA and p.selection == "Under",
+             lambda p: p.market == "player_threes",
+             lambda p: p.market == PRA, lambda p: p.kind == "prop", lambda p: p.kind == "spread",
              lambda p: p.kind == "total", lambda p: p.kind == "moneyline")
     for _ in range(seed_rounds):
         for want in seeds:
@@ -620,7 +626,7 @@ def build_parlay(picks: list[Pick], cfg: Config) -> dict | None:
     """Best N-leg parlay from today's picks: one leg per game, every leg priced at one book.
 
     Legs are ranked by their edge at that book (plus research support), restricted to
-    -250..+200 so the ticket has a realistic chance. The book giving the best combined
+    -195..+200 so the ticket has a realistic chance. The book giving the best combined
     expected value wins.
     """
     legs_wanted = cfg.parlay_legs
@@ -630,7 +636,7 @@ def build_parlay(picks: list[Pick], cfg: Config) -> dict | None:
         options = []
         for p in picks:
             price = p.side_prices.get(book)
-            if not price or not (-250 <= decimal_to_american(price) <= 200):
+            if not price or not (cfg.min_american <= decimal_to_american(price) <= 200):
                 continue
             leg_edge = p.fair_prob * price - 1
             options.append((leg_edge * 100 + p.research_adj + (1 if p.anchor == "Pinnacle" else 0), p, price))
@@ -672,6 +678,12 @@ Required last-10 data (football: last 10 games may span two seasons; say so if f
 - Player props (especially PRA = points+rebounds+assists): the player's results for that exact
   stat in each of the last 10 games, the last-10 average, how many of the 10 cleared this line
   (e.g. "7/10 over 38.5"), season average, minutes trend.
+- NBA 3-pointers made props: the player's 3PM and 3PA in each of the last 10, hit rate vs the
+  line, and the opponent's 3PT% and 3PA allowed. PRA Unders: also check whether minutes or
+  usage are dipping, blowout risk, and the opponent's pace and defense.
+- College basketball: ALWAYS give both teams' ESPN BPI rank and BPI rating, and ESPN's BPI
+  matchup win probability / projected margin for this game (search "ESPN BPI <team>"). Weigh
+  it alongside the last 10, and say when BPI disagrees with the bet.
 - Spreads: both teams' last-10 straight-up and ATS records and average scoring margin.
 - Totals: both teams' last-10 points scored and allowed per game and over/under record.
 - Moneylines: both teams' last-10 records, home/away splits, average margin.

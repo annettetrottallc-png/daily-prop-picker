@@ -115,13 +115,21 @@ def test_ranked_mix_with_pra():
     assert max(per_game.values()) <= cfg.max_picks_per_game
 
 
-def test_pra_bonus_outranks_equal_points_prop():
-    c = all_candidates()
-    pra = [x for x in c if x.market == PRA][0]
-    pts = [x for x in c if x.market == "player_points" and x.player == pra.player and x.selection == pra.selection][0]
-    pts_score_without_edge = pts.score - pts.edge * 100
-    pra_score_without_edge = pra.score - pra.edge * 100
-    assert pra_score_without_edge - pts_score_without_edge > 0.9
+def test_nba_favourite_market_bonuses():
+    from dataclasses import replace
+    p = [x for x in all_candidates() if x.market == "player_points"][0]
+    plain = replace(p, selection="Over").score
+    assert abs(replace(p, market=PRA, selection="Under").score - plain - 1.5) < 1e-9
+    assert abs(replace(p, market=PRA, selection="Over").score - plain - 0.5) < 1e-9
+    assert abs(replace(p, market="player_threes").score - plain - 1.0) < 1e-9
+
+
+def test_odds_floor_is_minus_195():
+    cfg = Config()
+    ev = game(books=[bm("pinnacle", [ml(1.40, 3.20)]), bm("draftkings", [ml(1.45, 3.00)]),
+                     bm("fanduel", [ml(1.44, 3.05)])])
+    fav = [x for x in candidates_from_event(ev, "basketball_nba", cfg) if x.selection == "Celtics"][0]
+    assert decimal_to_american(fav.price) < -195 and not picks.qualifies(fav, cfg, -1)
 
 
 def test_messages_layout():
